@@ -210,6 +210,11 @@ const TEMPLATES = [
     compose: `services:\n  uptime-kuma:\n    image: louislam/uptime-kuma:1\n    volumes:\n      - uptime-data:/app/data\n    ports:\n      - "3001:3001"\n    restart: unless-stopped\nvolumes:\n  uptime-data:`,
   },
   {
+    id: 'sitewatcher', name: 'SiteWatcher', category: 'Monitoring', icon: 'fas fa-heartbeat',
+    description: 'Self-hosted website uptime, TLS and domain expiry monitoring with status pages',
+    compose: `# First run: docker compose exec web sitewatcher setup\nx-sitewatcher: &sitewatcher\n  image: ghcr.io/nikkurkov/sitewatcher@sha256:c66f8916f531331b11c732ee389f2d255e68f21707e155e5db76454c54894e8d\n  restart: unless-stopped\n  environment: &database\n    DATABASE_PATH: /data/sitewatcher.db\n  volumes:\n    - sitewatcher-data:/data\n\nservices:\n  web:\n    <<: *sitewatcher\n    command: [sitewatcher, web]\n    environment:\n      <<: *database\n      SITEWATCHER_WEB_BIND: 0.0.0.0\n    ports:\n      - "127.0.0.1:18080:8080"\n    healthcheck:\n      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/healthz", timeout=3)']\n      interval: 15s\n      timeout: 5s\n      start_period: 10s\n  worker:\n    <<: *sitewatcher\n    command: [sitewatcher, worker]\n    depends_on:\n      web:\n        condition: service_healthy\n\nvolumes:\n  sitewatcher-data:`,
+  },
+  {
     id: 'grafana', name: 'Grafana', category: 'Monitoring', icon: 'fas fa-chart-area',
     description: 'Observability platform for metrics and dashboards',
     compose: `services:\n  grafana:\n    image: grafana/grafana:latest\n    volumes:\n      - grafana-data:/var/lib/grafana\n    ports:\n      - "3000:3000"\n    restart: unless-stopped\nvolumes:\n  grafana-data:`,
