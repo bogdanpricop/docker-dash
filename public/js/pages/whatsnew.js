@@ -15,6 +15,12 @@ const WhatsNewPage = {
   // Contributors add their entry to _unreleased below; the release process
   // moves those entries into a new numbered release.
   _releases: [
+    { version: '8.96.54', date: '2026-12-11', title: 'SiteWatcher monitoring template', changes: [
+      { type: 'feature', text: 'Install SiteWatcher for website uptime, response times, TLS/domain expiry and status pages. Original template contributed by @NikKurkov in PR #33.' },
+      { type: 'improvement', text: 'Setup guides explain initial owner creation, local-only access, HTTPS reverse proxies and backups. Each SiteWatcher installation has an isolated data volume.' },
+      { type: 'security', text: 'The SiteWatcher setup guide discloses remaining upstream Debian image findings and requires acknowledgement before installation; pinning an image does not imply a clean scan.' },
+      { type: 'fix', text: 'Template deployment resolves YAML merges, applies healthchecks and starts dependencies in order, waiting for healthy services with a bounded timeout.' },
+    ] },
     { version: '8.96.52', date: '2026-11-20', title: 'Gemma 3 model catalog', changes: [
       { type: 'feature', text: 'AI Compute adds Gemma 3 4B, 12B and 27B with pinned Ollama Q4_K_M artifacts, including their image projectors, Download and Plan deploy.' },
       { type: 'improvement', text: 'Information dialogs explain use cases, integration, memory/context budgets and the Gemma license. Adding a catalog entry does not change running models or API Gateway configuration.' },

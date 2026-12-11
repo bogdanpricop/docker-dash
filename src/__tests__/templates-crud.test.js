@@ -277,6 +277,65 @@ describe('DELETE /api/templates/:id — delete custom template', () => {
   });
 });
 
+describe('SiteWatcher deployment through the templates API', () => {
+  let docker, options, unhealthy;
+  beforeEach(() => {
+    options = [];
+    unhealthy = false;
+    docker = {
+      createNetwork: jest.fn().mockResolvedValue({}),
+      getContainer: jest.fn(() => ({ inspect: jest.fn().mockRejectedValue(new Error('not found')) })),
+      createContainer: jest.fn(async config => {
+        options.push(config);
+        return { id: `test-${options.length}`, start: jest.fn().mockResolvedValue(), inspect: jest.fn().mockResolvedValue({ State: { Running: true, Health: { Status: unhealthy ? 'unhealthy' : 'healthy' } } }) };
+      }),
+    };
+    jest.spyOn(require('../services/docker'), 'getDocker').mockReturnValue(docker);
+    jest.spyOn(require('../utils/docker-pull'), 'pullImage').mockResolvedValue();
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('deploys explicit services, healthcheck, loopback and an isolated shared volume', async () => {
+    await request(app).post('/api/templates/sitewatcher/deploy').set('Authorization', `Bearer ${adminToken}`).send({ name: 'test-monitor', acknowledgeSecurityNotice: true }).expect(200);
+    expect(options.map(config => config.name)).toEqual(['test-monitor-web', 'test-monitor-worker']);
+    expect(options[0].Healthcheck.Interval).toBe(15e9);
+    expect(options[0].HostConfig.PortBindings['8080/tcp']).toEqual([{ HostIp: '127.0.0.1', HostPort: '18080' }]);
+    for (const config of options) {
+      expect(config.Image).toMatch(/^ghcr.io\/nikkurkov\/sitewatcher@sha256:[a-f0-9]{64}$/);
+      expect(config.Env).toContain('DATABASE_PATH=/data/sitewatcher.db');
+      expect(config.HostConfig.Binds).toEqual(['test-monitor_sitewatcher-data:/data']);
+    }
+    await request(app).post('/api/templates/sitewatcher/deploy').set('Authorization', `Bearer ${adminToken}`).send({ name: 'other-monitor', acknowledgeSecurityNotice: true }).expect(200);
+    expect(options[2].HostConfig.Binds).toEqual(['other-monitor_sitewatcher-data:/data']);
+  });
+
+  it('requires explicit image-risk acknowledgement before any resource changes', async () => {
+    await request(app).post('/api/templates/sitewatcher/deploy').set('Authorization', `Bearer ${adminToken}`).send({ name: 'review-first' }).expect(400);
+    expect(docker.createNetwork).not.toHaveBeenCalled();
+  });
+
+  it('does not start the worker when web health fails', async () => {
+    unhealthy = true;
+    const res = await request(app).post('/api/templates/sitewatcher/deploy').set('Authorization', `Bearer ${adminToken}`).send({ name: 'failed-monitor', acknowledgeSecurityNotice: true }).expect(503);
+    expect(res.body.error).toContain('failed its healthcheck');
+    expect(res.body.partial).toHaveLength(1);
+    expect(options).toHaveLength(1);
+  });
+
+  it('rejects dependency errors before creating resources', async () => {
+    await request(app).post('/api/templates/sitewatcher/deploy').set('Authorization', `Bearer ${adminToken}`).send({ acknowledgeSecurityNotice: true, compose: 'services:\n  web:\n    image: nginx\n    depends_on: [missing]' }).expect(400);
+    expect(docker.createNetwork).not.toHaveBeenCalled();
+    expect(docker.createContainer).not.toHaveBeenCalled();
+  });
+
+  it('keeps existing template volume names and RBAC intact', async () => {
+    await request(app).post('/api/templates/nginx/deploy').set('Authorization', `Bearer ${viewerToken}`).send({ name: 'no-access' }).expect(403);
+    expect(docker.createContainer).not.toHaveBeenCalled();
+    await request(app).post('/api/templates/redis/deploy').set('Authorization', `Bearer ${adminToken}`).send({ name: 'legacy' }).expect(200);
+    expect(options[0].HostConfig.Binds).toContain('redis-data:/data');
+  });
+});
+
 describe('Templates RBAC enforcement', () => {
   it('should allow viewer to GET templates', async () => {
     await request(app)

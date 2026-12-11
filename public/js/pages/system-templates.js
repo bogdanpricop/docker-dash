@@ -53,6 +53,7 @@ const SystemPageTemplates = {
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button class="btn btn-sm btn-primary tpl-deploy" data-id="${t.id}"><i class="fas fa-rocket"></i> Deploy</button>
                 <button class="btn btn-sm btn-secondary tpl-view" data-id="${t.id}" title="View YAML"><i class="fas fa-eye"></i> View</button>
+                ${t.guide ? `<button class="btn btn-sm btn-secondary tpl-guide" data-id="${t.id}" title="Setup and secure access"><i class="fas fa-info-circle"></i> Setup guide</button>` : ''}
                 <button class="btn btn-sm btn-secondary tpl-configure" data-id="${t.id}" title="Configure & Deploy"><i class="fas fa-sliders-h"></i> Configure</button>
                 <button class="btn btn-sm btn-secondary tpl-edit" data-id="${t.id}" title="Edit template"><i class="fas fa-edit"></i> Edit</button>
                 ${t.isModified ? `<button class="btn btn-sm btn-secondary tpl-reset" data-id="${t.id}" title="Reset to built-in default"><i class="fas fa-undo"></i></button>` : ''}
@@ -105,6 +106,8 @@ const SystemPageTemplates = {
         if (!id) return;
         const t = templates.find(t => t.id === id);
 
+        if (e.target.closest('.tpl-guide') && t) TemplateConfigurator.showGuide(t);
+
         // View — read-only YAML
         if (e.target.closest('.tpl-view') && t) {
           Modal.open(`
@@ -133,9 +136,11 @@ const SystemPageTemplates = {
             mode: 'deploy',
             onDeploy: async ({ name, compose }) => {
               try {
+                if (t.guide?.securityNotice && !await Modal.confirm(t.guide.securityNotice + '\n\nDeploy this image on the selected host?', { danger: true })) return;
                 Toast.info('Deploying ' + t.name + '...');
-                await Api.post(`/templates/${id}/deploy`, { name, compose });
+                await Api.post(`/templates/${id}/deploy`, { name, compose, acknowledgeSecurityNotice: !!t.guide?.securityNotice });
                 Toast.success(t.name + ' deployed!');
+                if (t.guide) TemplateConfigurator.showGuide(t, name);
               } catch (err) { Toast.error(err.message); }
             },
           });
@@ -169,6 +174,7 @@ const SystemPageTemplates = {
         // Deploy — direct with defaults
         if (e.target.closest('.tpl-deploy') && t) {
           const result = await Modal.form(`
+            ${t.guide ? `<p class="text-muted">${Utils.escapeHtml(t.guide.summary)} Initial owner setup is required after deployment. The web port stays local to the Docker host.</p>` : ''}
             <div class="form-group">
               <label>Stack Name *</label>
               <input type="text" id="tpl-name" class="form-control" value="${t.id}" placeholder="my-${t.id}">
@@ -185,9 +191,11 @@ const SystemPageTemplates = {
           });
           if (result) {
             try {
+              if (t.guide?.securityNotice && !await Modal.confirm(t.guide.securityNotice + '\n\nDeploy this image on the selected host?', { danger: true })) return;
               Toast.info('Deploying ' + t.name + '...');
-              await Api.post(`/templates/${id}/deploy`, result);
+              await Api.post(`/templates/${id}/deploy`, { ...result, acknowledgeSecurityNotice: !!t.guide?.securityNotice });
               Toast.success(t.name + ' deployed!');
+              if (t.guide) TemplateConfigurator.showGuide(t, result.name);
             } catch (err) { Toast.error(err.message); }
           }
         }

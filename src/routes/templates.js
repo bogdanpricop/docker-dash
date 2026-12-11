@@ -11,6 +11,7 @@ const { getDb } = require('../db');
 const asyncHandler = require('../utils/asyncHandler');
 
 const router = Router();
+const { healthcheckToDocker, orderServices, waitForHealthy } = require('../utils/template-deployment');
 
 // Logo URLs from walkxcode/dashboard-icons (PNG, CDN-hosted)
 // Using jsdelivr CDN for reliability — fallback to FontAwesome icon if image fails to load
@@ -211,8 +212,23 @@ const TEMPLATES = [
   },
   {
     id: 'sitewatcher', name: 'SiteWatcher', category: 'Monitoring', icon: 'fas fa-heartbeat',
-    description: 'Self-hosted website uptime, TLS and domain expiry monitoring with status pages',
-    compose: `# First run: docker compose exec web sitewatcher setup\nx-sitewatcher: &sitewatcher\n  image: ghcr.io/nikkurkov/sitewatcher@sha256:c66f8916f531331b11c732ee389f2d255e68f21707e155e5db76454c54894e8d\n  restart: unless-stopped\n  environment: &database\n    DATABASE_PATH: /data/sitewatcher.db\n  volumes:\n    - sitewatcher-data:/data\n\nservices:\n  web:\n    <<: *sitewatcher\n    command: [sitewatcher, web]\n    environment:\n      <<: *database\n      SITEWATCHER_WEB_BIND: 0.0.0.0\n    ports:\n      - "127.0.0.1:18080:8080"\n    healthcheck:\n      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/healthz", timeout=3)']\n      interval: 15s\n      timeout: 5s\n      start_period: 10s\n  worker:\n    <<: *sitewatcher\n    command: [sitewatcher, worker]\n    depends_on:\n      web:\n        condition: service_healthy\n\nvolumes:\n  sitewatcher-data:`,
+    description: 'Website uptime, response times, TLS/domain expiry and status pages. Initial owner setup required; local-only access by default.',
+    namespaceVolumes: true,
+    guide: {
+      securityNotice: 'Image review, 11 Dec 2026: the upstream image still has High-severity Debian findings, including available glibc fixes. No Critical findings were reported, but this is not a security-clean image. Review current scans and upstream updates before production use. Local-only access reduces exposure; it does not fix these vulnerabilities.',
+      summary: 'A separate monitoring workspace. Docker Dash installs it; monitored sites and alert channels are configured inside SiteWatcher.',
+      steps: [
+        'Create the initial owner: open the web container terminal in Containers and run sitewatcher setup. The command prompts for your username and password; do not put credentials in the YAML.',
+        'The default address is http://127.0.0.1:18080 on the Docker host. For a remote host use an SSH tunnel, or configure an HTTPS reverse proxy. Keep the port local.',
+        'For a reverse proxy, set SITEWATCHER_WEB_ALLOWED_HOSTS to your hostname and configure HTTPS / trusted proxy settings following the upstream guide. Do not use wildcard allowed hosts.',
+        'After signing in, add a website and configure its checks and alert channels. Back up the shared data volume before upgrades; the image is pinned to a reviewed digest.',
+        'Each Docker Dash installation gets its own stack-prefixed data volume. Both services in that installation share the same SQLite database.',
+      ],
+      sourceUrl: 'https://github.com/NikKurkov/sitewatcher',
+      documentationUrl: 'https://github.com/NikKurkov/sitewatcher/blob/main/docs/usage.en.md',
+      contributor: 'NikKurkov',
+    },
+    compose: `# Initial owner: open the web container terminal and run: sitewatcher setup\n# The HTTP port is local to the Docker host. Use an SSH tunnel or HTTPS reverse proxy.\nservices:\n  web:\n    image: ghcr.io/nikkurkov/sitewatcher@sha256:7457503c0698c212acd3a7c88bfa26c37ef0bad2138bfdcc8434f83c7013362e\n    command: [sitewatcher, web]\n    environment:\n      DATABASE_PATH: /data/sitewatcher.db\n      SITEWATCHER_WEB_BIND: 0.0.0.0\n      SITEWATCHER_WEB_ALLOWED_HOSTS: 127.0.0.1,localhost\n    volumes:\n      - sitewatcher-data:/data\n    ports:\n      - "127.0.0.1:18080:8080"\n    restart: unless-stopped\n    healthcheck:\n      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/healthz", timeout=3)']\n      interval: 15s\n      timeout: 5s\n      start_period: 15s\n      retries: 5\n  worker:\n    image: ghcr.io/nikkurkov/sitewatcher@sha256:7457503c0698c212acd3a7c88bfa26c37ef0bad2138bfdcc8434f83c7013362e\n    command: [sitewatcher, worker]\n    environment:\n      DATABASE_PATH: /data/sitewatcher.db\n    volumes:\n      - sitewatcher-data:/data\n    restart: unless-stopped\n    depends_on:\n      web:\n        condition: service_healthy\nvolumes:\n  sitewatcher-data:\n`,
   },
   {
     id: 'grafana', name: 'Grafana', category: 'Monitoring', icon: 'fas fa-chart-area',
@@ -864,15 +880,15 @@ router.delete('/:id', requireAuth, requireRole('admin'), asyncHandler((req, res)
  * array), environment (array or map), ports (string short form, optionally
  * with "HOSTIP:HOSTPORT:CONTAINERPORT[/proto]"), volumes (string short form).
  *
- * Unsupported by the API-level deploy (silently dropped — note in the
- * template description if you rely on them): healthcheck, depends_on
- * conditions, configs, networks, deploy.resources, secrets, cap_add, sysctls,
+ * Healthchecks and service_started/service_healthy dependencies are validated
+ * and applied, with bounded readiness waits.
+ * Unsupported by the API-level deploy: configs, networks, deploy.resources, secrets, cap_add, sysctls,
  * shm_size, read_only, tmpfs. For full compose semantics use the standalone
  * `docker compose up` CLI.
  */
-function _parseComposeServices(composeYaml) {
+function _parseComposeServices(composeYaml, namespace = null) {
   let doc;
-  try { doc = yaml.parse(composeYaml); } catch { return []; }
+  try { doc = yaml.parse(composeYaml, { merge: true, maxAliasCount: 50 }); } catch { return []; }
   if (!doc || typeof doc !== 'object') return [];
 
   const services = (doc.services && typeof doc.services === 'object') ? doc.services : {};
@@ -904,12 +920,22 @@ function _parseComposeServices(composeYaml) {
       }
     }
 
+    if (namespace) {
+      for (let i = 0; i < volumes.length; i++) {
+        const source = volumes[i].split(':')[0];
+        if (Object.hasOwn(doc.volumes || {}, source)) volumes[i] = `${namespace}_${volumes[i]}`;
+      }
+    }
     let cmd = null;
     if (typeof def.command === 'string') cmd = ['/bin/sh', '-c', def.command];
     else if (Array.isArray(def.command)) cmd = def.command.map(String);
 
     out.push({
       name,
+      healthcheck: healthcheckToDocker(def.healthcheck),
+      dependsOn: Array.isArray(def.depends_on)
+        ? Object.fromEntries(def.depends_on.map(name => [name, 'service_started']))
+        : Object.fromEntries(Object.entries(def.depends_on || {}).map(([name, value]) => [name, value?.condition || 'service_started'])),
       image: typeof def.image === 'string' ? def.image : '',
       env, ports, volumes,
       restart: typeof def.restart === 'string' ? def.restart : 'unless-stopped',
@@ -926,6 +952,9 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
     if (!t) return res.status(404).json({ error: 'Template not found' });
 
     const stackName = req.body.name || t.id;
+    if (t.guide?.securityNotice && req.body.acknowledgeSecurityNotice !== true) {
+      return res.status(400).json({ error: 'Review and acknowledge the template image security notice before deployment' });
+    }
     if (!/^[a-zA-Z0-9_-]+$/.test(stackName)) {
       return res.status(400).json({ error: 'Stack name must contain only letters, numbers, dashes, underscores' });
     }
@@ -933,7 +962,12 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
     const compose = (req.body.compose && typeof req.body.compose === 'string') ? req.body.compose : t.compose;
 
     // Parse compose YAML to extract services
-    const services = _parseComposeServices(compose);
+    let services;
+    try {
+      services = orderServices(_parseComposeServices(compose, t.namespaceVolumes ? stackName : null));
+    } catch (error) {
+      return res.status(400).json({ error: `Invalid template deployment: ${error.message}` });
+    }
     if (services.length === 0) return res.status(400).json({ error: 'No services found in compose YAML' });
 
     const dockerService = require('../services/docker');
@@ -962,13 +996,23 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
       if (!/already exists|409/i.test(msg)) {
         networkAttached = false;
         return res.status(500).json({
-          error: `Failed to create stack network "${networkName}": ${msg}`,
+          error: /address pools.*subnetted|address pool.*exhausted/i.test(msg)
+            ? `Docker address pools are exhausted. Configure available default-address-pools on this host, or pre-create "${networkName}" with a verified non-overlapping subnet. Existing networks were preserved.`
+            : `Failed to create stack network "${networkName}": ${msg}`,
           stackName,
         });
       }
     }
 
+    const deployed = new Map();
     for (const svc of services) {
+      try {
+        for (const [dependency, condition] of Object.entries(svc.dependsOn)) {
+          if (condition === 'service_healthy') await waitForHealthy(deployed.get(dependency), dependency);
+        }
+      } catch (error) {
+        return res.status(503).json({ error: error.message, service: svc.name, partial: results });
+      }
       if (!svc.image) {
         return res.status(400).json({
           error: `Service "${svc.name}" has no image. Every service in the compose YAML must declare an image:.`,
@@ -1007,6 +1051,7 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
           Binds: [],
         },
       };
+      if (svc.healthcheck) createOpts.Healthcheck = svc.healthcheck;
       if (svc.cmd && svc.cmd.length) createOpts.Cmd = svc.cmd;
       if (svc.env && svc.env.length > 0) createOpts.Env = svc.env;
       if (svc.ports && svc.ports.length > 0) createOpts.ExposedPorts = {};
@@ -1063,6 +1108,7 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
           partial: [...results, { name: containerName, id: container.id, started: false }],
         });
       }
+      deployed.set(svc.name, container);
       results.push({ name: containerName, id: container.id });
     }
 

@@ -1,6 +1,6 @@
 {
   "name": "docker-dash",
-  "version": "8.96.52",
+  "version": "8.96.54",
   "description": "Full-featured Docker management dashboard",
   "main": "src/server.js",
   "scripts": {
