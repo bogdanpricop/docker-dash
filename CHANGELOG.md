@@ -2,6 +2,17 @@
 
 All notable changes to Docker Dash are documented here.
 
+## [8.96.55] - 2026-12-11
+
+- Classify unavailable AI-host transports as a safe, structured HTTP 503 with
+  connection state, guidance, last saved sample time and retry information.
+- Preserve the model catalog, resource history and operation results during
+  outages; mark retained values as stale and disable live actions.
+- Distinguish connecting, unavailable, credential/server-identity problems and
+  telemetry-only failures. Recover controls automatically after reconnection.
+- Preserve SSH fingerprint checks, credential handling and genuine internal
+  error sanitization.
+
 ## [8.96.54] - 2026-12-11 — SiteWatcher monitoring template
 
 - Add the SiteWatcher Monitoring template contributed by

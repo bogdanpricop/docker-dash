@@ -181,7 +181,7 @@ class DockerService {
         }
         // Tunnel doesn't exist yet — trigger async creation and throw
         this._ensureTunnel(hostConfig);
-        throw new Error(`SSH tunnel for host "${hostConfig.name}" is starting. Please wait a moment and retry.`);
+        throw Object.assign(new Error(`SSH tunnel for host "${hostConfig.name}" is starting. Please wait a moment and retry.`), { status: 503, code: 'HOST_CONNECTING' });
       }
 
       default:
@@ -211,7 +211,7 @@ class DockerService {
     // warn + continue on this kind of error, so this keeps them fast and
     // quiet instead of hanging on a fresh 20s connect timeout every cycle.
     if (require('./connection-health').isPaused(hostConfig.id)) {
-      throw new Error('Host connection paused — credentials need updating.');
+      throw Object.assign(new Error('Host connection paused — credentials need updating.'), { status: 503, code: 'HOST_CONNECTION_PAUSED' });
     }
 
     // Don't try multiple times in parallel

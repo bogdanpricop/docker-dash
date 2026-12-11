@@ -215,29 +215,59 @@ const AIComputePage = {
     const inventoryGeneration = this._inventoryGeneration;
     this._loading = true;
     try {
-      // Discover/resume operations even when metrics or inventory are unavailable.
-      const jobsRequest = Api.get(this._url('jobs')).then(jobs => { if (token === this._token) this._receivedJobs(jobs); });
-      const [inventory, sample, catalog] = await Promise.all([
+      // A disconnected device must not hide the catalog, history or operation results.
+      const [inventory, sample, catalog, jobs, history] = await Promise.allSettled([
         Api.get(this._url('inventory')), Api.get(this._url('metrics')),
-        Api.get(this._url('catalog')), jobsRequest,
+        Api.get(this._url('catalog')), Api.get(this._url('jobs')), this._history(token),
       ]);
       if (token !== this._token) return;
-      if (inventoryGeneration === this._inventoryGeneration) this._inventory = inventory;
-      this._catalogEntries = catalog;
-      this._hostLine(`Connected · ${inventory.architecture} · Last sample ${new Date(sample.sampledAt).toLocaleString()}`);
-      this._container.querySelector('#compute-error').innerHTML = sample.warning ? `<p class="text-warning">${this._e(sample.warning)}</p>` : '';
-      this._container.querySelector('#compute-monitor').checked = inventory.monitoring;
-      this._metrics(sample);
+      if (jobs.status === 'fulfilled') this._receivedJobs(jobs.value);
+      if (catalog.status === 'fulfilled') this._catalogEntries = catalog.value;
+      const warnings = [];
+      this._connectionAvailable = inventory.status === 'fulfilled';
+      if (this._connectionAvailable) {
+        if (inventoryGeneration === this._inventoryGeneration) this._inventory = inventory.value;
+        this._container.querySelector('#compute-monitor').checked = inventory.value.monitoring;
+        if (sample.status === 'fulfilled') {
+          this._lastSampleAt = sample.value.sampledAt;
+          this._metrics(sample.value);
+          if (sample.value.warning) warnings.push(sample.value.warning);
+        } else warnings.push('Host metrics unavailable. Any displayed measurements are from the last successful sample.');
+        this._hostLine('Connected · ' + inventory.value.architecture
+          + (this._lastSampleAt ? ' · Last sample ' + new Date(this._lastSampleAt).toLocaleString() : ' · Host metrics unavailable'));
+        this._container.querySelector('#compute-host').dataset.connectionState = 'connected';
+      } else {
+        const error = inventory.reason, connection = error.body?.connection;
+        this._lastSampleAt = connection?.lastSampleAt || this._lastSampleAt;
+        const state = connection?.state || 'unavailable';
+        const label = { connecting: 'Connecting', blocked: 'Connection needs attention', unavailable: 'Connection unavailable' }[state] || 'Connection unavailable';
+        this._hostLine(label + (this._lastSampleAt ? ' · Last saved sample ' + new Date(this._lastSampleAt).toLocaleString() : ' · No live data'));
+        this._container.querySelector('#compute-host').dataset.connectionState = state;
+        warnings.push(error.message, connection?.retryable === false
+          ? 'Review connection settings in Hosts. Credentials and server identity checks remain required.'
+          : 'Checking again automatically every 15 seconds. Displayed measurements and workloads may be outdated.');
+      }
+      if (catalog.status === 'rejected') warnings.push('Model catalog could not be refreshed.');
+      if (jobs.status === 'rejected') warnings.push('Operation history could not be refreshed.');
+      if (history.status === 'rejected') warnings.push('Resource history could not be refreshed.');
+      this._container.querySelector('#compute-error').innerHTML = warnings.map(message => '<p class="text-warning">' + this._e(message) + '</p>').join('');
       this._workloads();
-      this._catalog(catalog);
-      this._jobs(this._jobsData);
-      await this._history(token);
+      // Re-rendering restores each control's own policy when the connection recovers.
+      if (this._catalogEntries) this._catalog(this._catalogEntries);
+      this._availabilityControls();
     } catch (err) {
       if (token === this._token) {
         this._error(err);
         this._hostLine('Connection unavailable · last successful values retained below');
       }
     } finally { if (token === this._token) this._loading = false; }
+  },
+  _availabilityControls() {
+    const monitor = this._container.querySelector('#compute-monitor');
+    if (monitor) monitor.disabled = this._connectionAvailable === false;
+    if (this._connectionAvailable === false) this._container.querySelectorAll('#compute-workloads button, #compute-catalog [data-deploy], #compute-catalog [data-download]').forEach(button => {
+      button.disabled = true; button.title = 'Available after the host connection recovers';
+    });
   },
   _hostLine(detail) {
     const host = this._hosts.find(h => h.id === this._hostId), row = this._container.querySelector('#compute-host');
@@ -314,6 +344,7 @@ const AIComputePage = {
   _workloads() {
     const rows = (this._inventory?.containers || []).filter(c => `${c.name} ${c.model || ''}`.toLowerCase().includes(this._filter.toLowerCase()));
     const el = this._container.querySelector('#compute-workloads');
+    if (!rows.length && this._connectionAvailable === false) { el.innerHTML = '<p class="text-muted">Live workloads are unavailable while this host is disconnected. Existing services are not changed.</p>'; return; }
     if (!rows.length) { el.innerHTML = '<p class="text-muted">No matching AI workloads. Choose a standard catalog recipe below or register a detected engine.</p>'; return; }
     el.innerHTML = `${this._activeJob ? `<p role="status">${this._activeJob.status === 'needs_review' ? 'An interrupted operation needs review' : 'An AI operation is in progress'}. See Operation history below. Service controls are temporarily unavailable.</p>` : ''}<table class="data-table"><thead><tr><th>Workload / model</th><th>Container state</th><th>Memory budget</th><th>Profile / API</th><th>Actions</th></tr></thead><tbody>${rows.map(c => `<tr>
       <td><strong>${this._e(c.name)}</strong><div class="text-muted text-sm">${this._e(c.engine)} · ${this._e(c.model || 'Model not identified')}</div></td>
@@ -376,6 +407,7 @@ const AIComputePage = {
       } catch (err) { if (token === this._token) this._error(err); }
       finally { b.disabled = false; }
     }));
+    this._availabilityControls();
   },
   _form(title, body, submit, submitText = 'Continue') {
     Modal.open(`<form id="compute-form"><div class="modal-header"><h2>${this._e(title)}</h2></div><div class="modal-body">${body}<p id="compute-form-error" class="text-danger" role="alert"></p></div><div class="modal-footer"><button type="button" class="btn btn-secondary" id="compute-cancel">Cancel</button><button type="submit" class="btn btn-primary">${this._e(submitText)}</button></div></form>`, { width: '600px' });
@@ -478,6 +510,7 @@ const AIComputePage = {
         await this._preview(payload, true);
       });
     }));
+    this._availabilityControls();
   },
   async _preview(payload, fromForm = false) {
     const token = this._token, hostId = this._hostId;
@@ -551,6 +584,10 @@ const AIComputePage = {
     this._token = null;
     this._loading = false;
     this._activeJob = null;
+    this._inventory = null;
+    this._catalogEntries = null;
+    this._connectionAvailable = null;
+    this._lastSampleAt = null;
     this._charts.forEach(chart => chart.destroy());
     this._charts = [];
   },
