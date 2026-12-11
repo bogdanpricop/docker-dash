@@ -57,9 +57,9 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "canvas": "^3.2.3",
+    "deepmerge": "file:vendor/deepmerge",
     "chart.js": "^4.5.1",
     "codemirror": "^6.0.2",
-    "deepmerge": "file:vendor/deepmerge",
     "esbuild": "0.28.2",
     "eslint": "^10.12.0",
     "gif-encoder-2": "^1.0.5",
@@ -78,11 +78,12 @@
   },
   "overrides": {
     "js-yaml": "$js-yaml",
-    "glob": "14.0.3",
-    "minimatch": "11.0.4",
+    "glob": "14.0.9",
+    "minimatch": "11.0.12",
     "jest-config": {
       "deepmerge": "$deepmerge"
-    }
+    },
+    "cross-spawn": "7.1.2"
   },
   "allowScripts": {
     "@parcel/watcher@2.6.0": true,
