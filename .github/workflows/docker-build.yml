@@ -90,6 +90,11 @@ jobs:
             -v "$PWD/scripts:/audit:ro" \
             -e NODE_PATH=/app/node_modules -e DD_SMOKE_APP_IMAGE="$CANDIDATE" \
             --entrypoint node "$CANDIDATE" /audit/smoke-production-image.js
+          docker run --rm --network none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges --cpus=1 --memory=512m \
+            --tmpfs /tmp:rw,nosuid,noexec,size=32m \
+            -v "$PWD/scripts:/audit:ro" -e NODE_PATH=/app/node_modules \
+            --entrypoint node "$CANDIDATE" /audit/smoke-native-crypto.js
 
       - name: Verify rebuilt scanner provenance and functionality
         env:

@@ -26,7 +26,7 @@ requireMatch(
   'package.json#engines.npm must match packageManager',
 );
 requireMatch(
-  dockerfile.includes(`FROM node:${nodeVersion}-alpine@sha256:`),
+  dockerfile.includes(`FROM node:${nodeVersion}-alpine3.24@sha256:`),
   'Dockerfile Node.js base must match .nvmrc and remain digest-pinned',
 );
 requireMatch(

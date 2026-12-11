@@ -11,6 +11,8 @@ All notable changes to Docker Dash are documented here.
   binding, persistent per-stack data and a first-party digest-pinned image.
 - Apply Docker healthchecks, validate dependency graphs before deployment and
   wait for healthy dependencies with bounded, actionable failure handling.
+- Use supported Node 24.24.0 / OpenSSL 3.5.10 and require the patched
+  Alpine 3.24 OpenSSL packages without changing the Node major or native ABI.
 - Update ws to 8.23.2 and the Go build toolchain to 1.27.5 to resolve
   the existing WebSocket/npm and Go standard-library CI security findings.
 - Show the dated upstream image scan limitations and require explicit risk
