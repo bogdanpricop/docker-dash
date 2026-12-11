@@ -51,6 +51,12 @@ only by its own web and worker containers. Keep the same stack/volume names on
 upgrades. Back up this SQLite data before replacing images. Standalone Compose
 exports use Compose's normal project volume namespace.
 
+If Docker reports exhausted address pools, do not prune networks in use.
+Configure the host's available `default-address-pools`, or have its administrator
+pre-create `<stack>_default` with a subnet checked against existing Docker
+networks, host routes and LAN/VPN networks. Docker Dash reuses this network.
+Choosing a subnet without that check can break connectivity.
+
 The recipe pins a first-party multi-architecture image by digest. Pinning makes
 the artifact reproducible; it is not a guarantee of zero vulnerabilities. Scan
 it against current feeds, review upstream releases and residual findings before
