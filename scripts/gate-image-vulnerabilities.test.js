@@ -7,19 +7,8 @@ const { evaluateReports, validatePolicy } = require('./gate-image-vulnerabilitie
 
 const actualPolicy = JSON.parse(fs.readFileSync(path.join(__dirname, '../docker/scanners/image-vulnerability-policy.json'), 'utf8'));
 validatePolicy(actualPolicy, new Date().toISOString().slice(0, 10));
-assert.equal(actualPolicy.exceptions.length, 18);
-// 3 reviewed scanner-binary rules + 5 November OpenSSL CVEs x 3 apk packages
-// (docs/audits/2026-11-21-openssl-november-cves.md), time-boxed to 2026-12-20.
-const reviewedIds = new Set(['GO-2026-5932', 'CVE-2026-107493', 'CVE-2026-107494',
-  'CVE-2026-124709', 'CVE-2026-121482', 'CVE-2026-84786']);
-assert.ok(actualPolicy.exceptions.every(exception => reviewedIds.has(exception.id)));
-assert.equal(actualPolicy.exceptions.filter(exception => exception.id === 'GO-2026-5932').length, 3);
-const opensslRules = actualPolicy.exceptions.filter(exception => exception.scanner === 'grype');
-assert.equal(opensslRules.length, 15);
-assert.ok(opensslRules.every(exception => exception.packageVersion === '3.5.9-r1'
-  && exception.expiresOn === '2026-12-20'
-  && exception.justification === 'vulnerable_code_not_present'));
-assert.equal(actualPolicy.exceptions.some((exception) => exception.id === 'CVE-2026-85091'), false);
+assert.deepEqual(actualPolicy.exceptions, [], 'Patched builds require no vulnerability exceptions');
+assert.throws(() => validatePolicy({ schemaVersion: 1 }, '2026-12-11'), /exceptions must be an array/);
 
 const rule = { scanner: 'trivy', id: 'CVE-test', severity: 'HIGH', target: 'usr/local/bin/tool',
   targetType: 'gobinary', packageName: 'example/module', packageVersion: 'v1.2.3',
@@ -31,6 +20,23 @@ const finding = { VulnerabilityID: 'CVE-test', Severity: 'HIGH', PkgName: 'examp
   InstalledVersion: 'v1.2.3', PkgIdentifier: { PURL: 'pkg:golang/example/module@v1.2.3' } };
 const report = { Results: [{ Target: 'usr/local/bin/tool', Type: 'gobinary', Vulnerabilities: [finding] }] };
 const emptyGrype = { matches: [] };
+
+const emptyPolicy = { schemaVersion: 1, exceptions: [] };
+assert.deepEqual(evaluateReports({ Results: [] }, emptyGrype, emptyPolicy, '2026-12-11'),
+  { findings: [], allowed: [], blocked: [], unused: [] });
+for (const severity of ['HIGH', 'CRITICAL', 'UNKNOWN']) {
+  const unreviewed = structuredClone(report); unreviewed.Results[0].Vulnerabilities[0].Severity = severity;
+  const evaluated = evaluateReports(unreviewed, emptyGrype, emptyPolicy, '2026-12-11');
+  assert.equal(evaluated.blocked.length, 1); assert.equal(evaluated.allowed.length, 0);
+}
+for (const severity of ['High', 'Critical']) {
+  const evaluated = evaluateReports({ Results: [] }, { matches: [{
+    vulnerability: { id: 'CVE-new', severity },
+    artifact: { name: 'libssl3', version: '3.5.9-r1', type: 'apk', locations: [{ path: '/lib/apk/db/installed' }] },
+  }] }, emptyPolicy, '2026-12-11');
+  assert.equal(evaluated.blocked.length, 1); assert.equal(evaluated.allowed.length, 0);
+}
+
 
 let result = evaluateReports(report, emptyGrype, { schemaVersion: 1, exceptions: [rule] }, '2026-10-07');
 assert.equal(result.allowed.length, 1); assert.equal(result.blocked.length, 0); assert.equal(result.unused.length, 0);

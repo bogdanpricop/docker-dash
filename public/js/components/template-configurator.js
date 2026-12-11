@@ -6,6 +6,38 @@
 
 const TemplateConfigurator = {
 
+  _guideHtml(template, stackName = template.id) {
+    const guide = template.guide;
+    if (!guide) return '';
+    const escape = Utils.escapeHtml;
+    const name = /^[a-zA-Z0-9_-]+$/.test(stackName) ? stackName : template.id;
+    const link = (url, label) => {
+      try {
+        if (new URL(url).protocol !== 'https:') return '';
+        return `<a href="${escape(url)}" target="_blank" rel="noopener noreferrer">${escape(label)}</a>`;
+      } catch { return ''; }
+    };
+    return `<section class="tpl-install-guide" aria-label="Installation guide" style="min-width:0;overflow-wrap:anywhere">
+      ${guide.securityNotice ? `<p class="alert alert-warning" role="note">${escape(guide.securityNotice)}</p>` : ''}
+      <p>${escape(guide.summary || '')}</p>
+      <ol>${(guide.steps || []).map(step => `<li style="margin-bottom:8px">${escape(step)}</li>`).join('')}</ol>
+      <p>On the Docker host, for the default container name:</p>
+      <pre style="white-space:pre-wrap;overflow-wrap:anywhere"><code>${escape(`docker exec -it ${name}-web sitewatcher setup`)}</code></pre>
+      <p>${link(guide.documentationUrl, 'Setup and security documentation')} · ${link(guide.sourceUrl, 'Project source')}</p>
+      <p class="text-muted">Contributed by ${link(`https://github.com/${encodeURIComponent(guide.contributor || '')}`, `@${guide.contributor || ''}`)}. Credentials are created interactively in SiteWatcher.</p>
+    </section>`;
+  },
+
+  showGuide(template, stackName = template.id) {
+    if (!template.guide) return;
+    Modal.open(`<div class="modal-header"><h3>${Utils.escapeHtml(template.name)} — Setup and access</h3>
+      <button class="modal-close-btn" id="tpl-guide-close" aria-label="Close installation guide"><i class="fas fa-times"></i></button></div>
+      <div class="modal-body">${this._guideHtml(template, stackName)}</div>
+      <div class="modal-footer"><button class="btn btn-primary" id="tpl-guide-done">Close</button></div>`, { width: '680px' });
+    Modal._content.querySelector('#tpl-guide-close').addEventListener('click', () => Modal.close());
+    Modal._content.querySelector('#tpl-guide-done').addEventListener('click', () => Modal.close());
+  },
+
   /**
    * Open the configurator modal for a template
    * @param {Object} template - template object with { id, name, icon, compose, ... }
@@ -38,6 +70,7 @@ const TemplateConfigurator = {
               <small class="text-muted">Letters, numbers, dashes and underscores only</small>
             </div>
           </div>` : ''}
+          ${template.guide ? `<details style="margin-bottom:16px"><summary>Setup and secure access — read before deploying</summary>${this._guideHtml(template)}</details>` : ''}
           <div id="tplc-fields"></div>
           <div id="tplc-warnings" class="tpl-warnings"></div>
         </div>
@@ -317,20 +350,22 @@ const TemplateConfigurator = {
 
       // Parse port mappings
       if (inPorts && indent >= 6 && currentService) {
-        const portMatch = trimmed.match(/^-\s*"?(\d+):(\d+)(?:\/(\w+))?"?$/);
+        const portMatch = trimmed.match(/^-\s*["']?(?:(\d{1,3}(?:\.\d{1,3}){3}):)?(\d+):(\d+)(?:\/(tcp|udp))?["']?$/);
         if (portMatch) {
-          const hostPort = portMatch[1];
-          const containerPort = portMatch[2];
-          const proto = portMatch[3] || 'tcp';
+          const hostIp = portMatch[1] || '';
+          const hostPort = portMatch[2];
+          const containerPort = portMatch[3];
+          const proto = portMatch[4] || 'tcp';
           fields.push({
             id: `${currentService}__port__${containerPort}_${proto}`,
             service: currentService,
             type: 'port',
-            label: `Port (${containerPort}/${proto})`,
+            label: `Port (${containerPort}/${proto})${hostIp ? ` — bound to ${hostIp}` : ''}`,
             key: `${containerPort}/${proto}`,
             value: hostPort,
             original: hostPort,
             containerPort,
+            hostIp,
             proto,
             line: i,
             group: 'ports',
@@ -629,10 +664,11 @@ const TemplateConfigurator = {
       }
 
       if (f.group === 'ports' || f.type === 'port') {
-        const portMatch = trimmed.match(/^-\s*"?(\d+):(\d+)(?:\/(\w+))?"?$/);
+        const portMatch = trimmed.match(/^-\s*["']?(?:(\d{1,3}(?:\.\d{1,3}){3}):)?(\d+):(\d+)(?:\/(tcp|udp))?["']?$/);
         if (portMatch) {
-          const proto = portMatch[3];
-          const portStr = proto ? `"${f.value}:${f.containerPort}/${proto}"` : `"${f.value}:${f.containerPort}"`;
+          const proto = portMatch[4];
+          const bind = f.hostIp ? `${f.hostIp}:` : '';
+          const portStr = proto ? `"${bind}${f.value}:${f.containerPort}/${proto}"` : `"${bind}${f.value}:${f.containerPort}"`;
           lines[f.line] = ' '.repeat(indent) + '- ' + portStr;
           continue;
         }

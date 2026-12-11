@@ -101,7 +101,14 @@ describe('pull-request preview environments', () => {
     jest.spyOn(git, 'getPreviewDirectory').mockReturnValue(previewDir);
     const cleanup = jest.fn();
     jest.spyOn(git, 'getDockerCliEnvironment').mockReturnValue({ env: {}, cleanup });
-    const execute = jest.spyOn(git, '_execFile').mockReturnValue('');
+    const execute = jest.spyOn(git, '_execFile').mockImplementation((_bin, args) => {
+      if (!args.includes('config')) return '';
+      const override = require('yaml').parse(fs.readFileSync(path.join(previewDir, '.docker-dash-preview.yml'), 'utf8'));
+      const service = override.services.web;
+      service.mem_limit = 256 * 1024 * 1024;
+      service.deploy.resources.limits.memory = service.mem_limit;
+      return JSON.stringify({ name: 'ddp-preview-app-pr42', services: { web: { image: 'nginx:alpine', ...service } } });
+    });
 
     const queued = previews.queuePullRequest(git.getStack(stack.id), payload());
     const deployed = await queued.completion;
@@ -119,6 +126,11 @@ describe('pull-request preview environments', () => {
     expect(execute.mock.calls[0][2].env.APP_SECRET).toBeUndefined();
     expect(execute.mock.calls[0][2].env.COMPOSE_DISABLE_ENV_FILE).toBe('1');
     expect(cleanup).toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[0][1]).toEqual(expect.arrayContaining(['config', '--format', 'json']));
+    const up = execute.mock.calls[1][1];
+    expect(up).toEqual(expect.arrayContaining(['-f', path.join(previewDir, '.docker-dash-preview.resolved.json')]));
+    expect(up).not.toContain(path.join(previewDir, 'compose.yml'));
   });
 
   it('rejects host escape options and applies guardrails to services from every Compose file', () => {
@@ -140,5 +152,23 @@ describe('pull-request preview environments', () => {
     fs.writeFileSync(primary, 'services:\n  escape:\n    image: alpine\n    volumes:\n      - /:/host\n');
     expect(() => previews._internals._validatePreviewCompose([primary], root))
       .toThrow('cannot use bind mounts');
+  });
+
+  it('never starts Compose when its resolved model violates the preview policy', async () => {
+    const previewDir = fs.mkdtempSync(path.join(testDataDir, 'resolved-rejected-'));
+    fs.writeFileSync(path.join(previewDir, 'compose.yml'), 'services: {web: {image: alpine}}');
+    jest.spyOn(git, 'preparePreviewCheckout').mockResolvedValue({ directory: previewDir });
+    const cleanup = jest.fn();
+    jest.spyOn(git, 'getDockerCliEnvironment').mockReturnValue({ env: {}, cleanup });
+    const execute = jest.spyOn(git, '_execFile').mockReturnValue(JSON.stringify({
+      name: 'ddp-preview-app-pr43', services: { web: { image: 'alpine', privileged: true } },
+    }));
+    const queued = previews.queuePullRequest(git.getStack(stack.id), { ...payload(), number: 43 });
+    expect(await queued.completion).toBeNull();
+    expect(getDb().prepare('SELECT status FROM git_preview_environments WHERE id=?').get(queued.environment.id).status).toBe('error');
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0][1]).toContain('config');
+    expect(execute.mock.calls[0][1]).not.toContain('up');
+    expect(cleanup).toHaveBeenCalledTimes(1);
   });
 });

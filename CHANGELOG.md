@@ -2,6 +2,24 @@
 
 All notable changes to Docker Dash are documented here.
 
+## [8.96.54] - 2026-12-11 — SiteWatcher monitoring template
+
+- Add the SiteWatcher Monitoring template contributed by
+  [@NikKurkov](https://github.com/NikKurkov) in [PR #33](https://github.com/bogdanpricop/docker-dash/pull/33).
+  Keep the original contribution commit and author in Git history.
+- Include setup/access guidance before and after deployment, explicit local-only
+  binding, persistent per-stack data and a first-party digest-pinned image.
+- Apply Docker healthchecks, validate dependency graphs before deployment and
+  wait for healthy dependencies with bounded, actionable failure handling.
+- Use supported Node 24.24.0 / OpenSSL 3.5.10 and require the patched
+  Alpine 3.24 OpenSSL packages without changing the Node major or native ABI.
+- Update ws to 8.23.2 and the Go build toolchain to 1.27.5 to resolve
+  the existing WebSocket/npm and Go standard-library CI security findings.
+- Show the dated upstream image scan limitations and require explicit risk
+  acknowledgement before installing this optional application.
+- Resolve bounded YAML merges while keeping the built-in recipe explicit for
+  compatibility with the configuration form.
+
 ## [Unreleased]
 
 - Review the November OpenSSL CVEs against the apk packages in the production

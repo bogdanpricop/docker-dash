@@ -1,54 +1,58 @@
 {
   "schema": 1,
-  "goVersion": "go1.27.4",
+  "goVersion": "go1.27.5",
   "scope": "Reviewed Linux amd64 source builds; evidence only, never a scan ignore policy",
   "basis": [
     "docs/audits/2026-09-20-scanner-rebuild-evidence.json",
     "docs/audits/2026-10-07-security-refresh.md",
     "docs/audits/2026-11-02-security-refresh.md",
     "CHANGELOG.md",
-    "docs/audits/2026-11-20-containerd-manifest-validation.md"
+    "docs/audits/2026-11-20-containerd-manifest-validation.md",
+    "docs/audits/2026-12-11-sitewatcher-pr33.md"
   ],
   "artifacts": {
     "docker-cli": {
       "path": "/usr/local/bin/docker",
-      "binarySha256": "34c38c9fc10728527bbe682c3c76c6eb4972bda775a8bfa5475eae291a61b461",
+      "binarySha256": "4ae11b2327237e08b92aaff52b4ef4df09eb9a7341d893b3c66fd4118a39fb9e",
       "metadata": {
-        "packages.txt": "00809fa58c8f0b6415f6e01a04ab04b906857ed4f22b12eebbc7d407abd15b5f",
-        "build-info.txt": "1ef13764bb08aa53e380ec3eaef8956c185f2397cf86af0d7a31d3422cb7aa46",
+        "packages.txt": "94445ebbf8bd5dbef42044ee0774c204a9b78152dd652ce234ec21de43846fbf",
+        "build-info.txt": "7e4a128ea38e62e1279cc3d28e286584ce8286d1253ee0c257ec6a03da1b81c1",
         "source.json": "24e4a575747c60fbd260ebbc5e605debf6f65211d3b25cadfc7dbcdb66ae3a3a"
       }
     },
     "docker-compose": {
       "path": "/usr/libexec/docker/cli-plugins/docker-compose",
-      "binarySha256": "055f2a083b1904b1f1e91072e72ee3caca898b24a0b8846f8251e812f8d4d9da",
+      "binarySha256": "f116b17f31910a501dfe9e8af5f655ea6533f9a8d81b2b58a31dc56c9c0b3d9a",
       "metadata": {
-        "packages.txt": "5ecc7e5da71aaa8e1ba53073c3095c4612ac78ac28a94288b79e666dc0107026",
-        "build-info.txt": "8e5481a316d73ad5a051d68b3edf160356fb6243f4e59484ff36f1e550b10015",
+        "packages.txt": "0d44172664be247a38a5c92d047099e2342e8c0780d70da3e8a1774ed2124995",
+        "build-info.txt": "aac8533339c0ae6035f96c1926ea6335195f1c0eca87697574efb34a25ba4d29",
         "source.json": "cd74496e5abb0316bdb94f6b6829be9bea7ce9acb84517f8ee61b5f7520b5095"
       }
     },
     "trivy": {
       "path": "/usr/local/bin/trivy",
-      "binarySha256": "51af5012a8c06710f1d427a9c03400ddfa89b8e4578124be886c41c694b2986a",
+      "binarySha256": "3647d190e762307964293894ded2ed004bbba855d3d098281d1b9abcefac61f2",
       "metadata": {
-        "packages.txt": "cf1e2382c4b1b59c8d10e4f01c30e1413a3357ffee00145606e6de70b376fe9d",
-        "build-info.txt": "096fca2e63ef0841ba47f079642e97f8b89b3f7a111de34b0fa6325c12e1a15f",
+        "packages.txt": "e650ee7c0d92212380638b4f3ad25e8b7c3a780f8cdbc7ceaba69d13087acd64",
+        "build-info.txt": "f676727ece89340204a4c3ad0a2822412513b83743c94d7267b8d98ca063e311",
         "source.json": "ce8a2bb29e0b27e0688f99f058441d0425ae3ceddd62c89b9dd59568dceb34be"
       }
     },
     "grype": {
       "path": "/usr/local/bin/grype",
-      "binarySha256": "61479f8f446cc3bb8751fc52430a4c94e164a8465105dad39887b738306c7b9f",
+      "binarySha256": "c349cffd151e41c56a31dd9ac9d7539835eed0c1f30c3d49a06c712b95730bb9",
       "metadata": {
-        "packages.txt": "ad7fff1fb15f12d07993107ff51afb26502362f1cfeea89a867d5654a29ed9e7",
-        "build-info.txt": "656b8ad901af0fa137cf324a7307d176848ffe68480383f3673cba652ef4a55b",
+        "packages.txt": "280201798f24058c9cc102130ea97da972aaf6986e222e57b68d5f6a4a79dadd",
+        "build-info.txt": "239ca64f00d74a8d09fecd535efd8053dd3d77a731c2aa8ba11e45e7b415a84e",
         "source.json": "44d2c3e09f2a70b6a278e060c918706ef6a5031b7f468cb6f9a9ddbed4a8d7ae"
       }
     }
   },
   "containerd": {
-    "artifacts": ["trivy", "docker-compose"],
+    "artifacts": [
+      "trivy",
+      "docker-compose"
+    ],
     "version": "v2.4.2",
     "sum": "h1:p6Qg+xbEz8lvwdhHDx0U469xENvp4LgGBx+E7djXkGw=",
     "regression": "TestSetChildrenMappedLabelsMalformedDigest",

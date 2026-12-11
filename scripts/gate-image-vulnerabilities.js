@@ -56,7 +56,7 @@ function matches(rule, finding) {
 
 function validatePolicy(policy, today) {
   assert.equal(policy.schemaVersion, 1, 'Unsupported image vulnerability policy schema');
-  assert.ok(Array.isArray(policy.exceptions) && policy.exceptions.length, 'Policy has no exceptions');
+  assert.ok(Array.isArray(policy.exceptions), 'Policy exceptions must be an array');
   const keys = new Set();
   for (const rule of policy.exceptions) {
     for (const key of ['scanner', 'id', 'severity', 'packageName', 'packageVersion', 'expiresOn',

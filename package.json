@@ -1,6 +1,6 @@
 {
   "name": "docker-dash",
-  "version": "8.96.52",
+  "version": "8.96.54",
   "description": "Full-featured Docker management dashboard",
   "main": "src/server.js",
   "scripts": {
@@ -43,7 +43,7 @@
     "simple-git": "^4.0.2",
     "ssh2": "^1.17.0",
     "tar-stream": "3.2.2",
-    "ws": "^8.22.1",
+    "ws": "^8.23.2",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
@@ -73,16 +73,17 @@
     "ioredis": "^6.0.0"
   },
   "engines": {
-    "node": ">=24.22.3 <25",
+    "node": ">=24.24.0 <25",
     "npm": ">=12.2.1 <13"
   },
   "overrides": {
     "js-yaml": "$js-yaml",
-    "glob": "14.0.3",
-    "minimatch": "11.0.4",
+    "glob": "14.0.9",
+    "minimatch": "11.0.12",
     "jest-config": {
       "deepmerge": "$deepmerge"
-    }
+    },
+    "cross-spawn": "7.1.2"
   },
   "allowScripts": {
     "@parcel/watcher@2.6.0": true,

@@ -269,10 +269,10 @@ function _inside(root, target) {
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-function _validateLocalPath(root, base, value, label, { directory = false } = {}) {
+function _validateLocalPath(root, base, value, label, { directory = false, resolved = false } = {}) {
   const raw = String(value || '');
-  if (!raw || raw.includes('$') || path.isAbsolute(raw) || path.win32.isAbsolute(raw)
-      || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(raw)) {
+  if (!raw || raw.includes('$') || (!resolved && (path.isAbsolute(raw) || path.win32.isAbsolute(raw)))
+      || (!resolved && /^[A-Za-z][A-Za-z0-9+.-]*:/.test(raw))) {
     throw _httpError(`${label} must be a static path inside the preview checkout`, 409, 'UNSAFE_PREVIEW_COMPOSE');
   }
   const candidate = path.resolve(base, raw);
@@ -286,7 +286,30 @@ function _validateLocalPath(root, base, value, label, { directory = false } = {}
   return canonical;
 }
 
-function _validatePreviewCompose(composeFiles, directory) {
+function _parsePreviewCompose(input) {
+  try {
+    const document = YAML.parseDocument(input, { strict: true, uniqueKeys: true });
+    if (document.errors.length) throw new Error('Invalid YAML');
+    YAML.visit(document, {
+      Pair(_key, pair) {
+        if (!YAML.isScalar(pair.key) || typeof pair.key.value !== 'string'
+            || pair.key.value === '<<' || pair.key.tag === 'tag:yaml.org,2002:merge') {
+          throw new Error('Unsupported mapping key');
+        }
+      },
+      Node(_key, node) {
+        if (node.tag && !/^tag:yaml\.org,2002:(?:str|int|float|bool|null|map|seq)$/.test(node.tag)) {
+          throw new Error('Unsupported YAML tag');
+        }
+      },
+    });
+    return document.toJS({ maxAliasCount: 100 }) || {};
+  } catch {
+    throw _httpError('Preview YAML must use plain mapping keys without merge keys or custom tags', 409, 'UNSAFE_PREVIEW_COMPOSE');
+  }
+}
+
+function _validatePreviewCompose(composeFiles, directory, { resolvedModel, projectName } = {}) {
   const root = fs.realpathSync(directory);
   const base = path.dirname(composeFiles[0]);
   const serviceNames = new Set();
@@ -294,14 +317,15 @@ function _validatePreviewCompose(composeFiles, directory) {
     'privileged', 'cap_add', 'devices', 'device_cgroup_rules', 'volumes_from',
     'external_links', 'network_mode', 'pid', 'ipc', 'uts', 'userns_mode', 'cgroup',
     'credential_spec', 'runtime', 'gpus', 'develop', 'sysctls', 'security_opt',
-    'oom_kill_disable', 'container_name',
+    'oom_kill_disable', 'container_name', 'use_api_socket', 'provider', 'post_start', 'pre_stop',
   ];
 
-  for (const composeFile of composeFiles) {
-    if (fs.statSync(composeFile).size > 2 * 1024 * 1024) throw _httpError('Preview Compose file exceeds 2 MiB', 413);
-    let parsed;
-    try { parsed = YAML.parse(fs.readFileSync(composeFile, 'utf8')) || {}; }
-    catch (err) { throw _httpError(`Invalid preview Compose YAML: ${err.message}`); }
+  for (const composeFile of resolvedModel ? [null] : composeFiles) {
+    if (composeFile && fs.statSync(composeFile).size > 2 * 1024 * 1024) throw _httpError('Preview Compose file exceeds 2 MiB', 413);
+    const parsed = resolvedModel || _parsePreviewCompose(fs.readFileSync(composeFile, 'utf8'));
+    if (resolvedModel && parsed.name !== projectName) {
+      throw _httpError('Resolved preview project does not match its assigned project', 409, 'UNSAFE_PREVIEW_COMPOSE');
+    }
     if (!parsed.services || typeof parsed.services !== 'object' || Array.isArray(parsed.services)) {
       throw _httpError('Preview Compose file has no services');
     }
@@ -311,17 +335,18 @@ function _validatePreviewCompose(composeFiles, directory) {
       for (const [name, entry] of Object.entries(entries || {})) {
         const allowedDriver = kind === 'volume' ? 'local' : 'bridge';
         if (entry && typeof entry === 'object'
-            && (entry.external || entry.name || entry.driver_opts || (entry.driver && entry.driver !== allowedDriver))) {
+            && (entry.external || (entry.name && (!resolvedModel || entry.name !== `${projectName}_${name}`))
+              || entry.driver_opts || (entry.driver && entry.driver !== allowedDriver))) {
           throw _httpError(`Preview ${kind} ${name} can reference host-managed resources`, 409, 'UNSAFE_PREVIEW_COMPOSE');
         }
       }
     }
     for (const [kind, entries] of [['config', parsed.configs], ['secret', parsed.secrets]]) {
       for (const [name, entry] of Object.entries(entries || {})) {
-        if (entry?.external || entry?.name) {
+        if (entry?.external || (entry?.name && (!resolvedModel || entry.name !== `${projectName}_${name}`))) {
           throw _httpError(`Preview ${kind} ${name} cannot be external`, 409, 'UNSAFE_PREVIEW_COMPOSE');
         }
-        if (entry?.file) _validateLocalPath(root, base, entry.file, `Preview ${kind} ${name}`);
+        if (entry?.file) _validateLocalPath(root, base, entry.file, `Preview ${kind} ${name}`, { resolved: !!resolvedModel });
       }
     }
 
@@ -334,6 +359,9 @@ function _validatePreviewCompose(composeFiles, directory) {
         && service[key] !== false && service[key] !== null
         && (!Array.isArray(service[key]) || service[key].length));
       if (unsafeKey) throw _httpError(`Preview service ${name} cannot use ${unsafeKey}`, 409, 'UNSAFE_PREVIEW_COMPOSE');
+      if (service.deploy?.resources?.reservations?.devices?.length) {
+        throw _httpError(`Preview service ${name} cannot reserve host devices`, 409, 'UNSAFE_PREVIEW_COMPOSE');
+      }
       if (service.extends) throw _httpError(`Preview service ${name} cannot use extends`, 409, 'UNSAFE_PREVIEW_COMPOSE');
       const extraHosts = Array.isArray(service.extra_hosts)
         ? service.extra_hosts : Object.entries(service.extra_hosts || {}).map(([key, value]) => `${key}:${value}`);
@@ -350,18 +378,18 @@ function _validatePreviewCompose(composeFiles, directory) {
       const envFiles = Array.isArray(service.env_file) ? service.env_file
         : (service.env_file ? [service.env_file] : []);
       for (const envFile of envFiles) {
-        _validateLocalPath(root, base, typeof envFile === 'object' ? envFile.path : envFile, `Preview service ${name} env_file`);
+        _validateLocalPath(root, base, typeof envFile === 'object' ? envFile.path : envFile, `Preview service ${name} env_file`, { resolved: !!resolvedModel });
       }
       if (service.label_file) throw _httpError(`Preview service ${name} cannot use label_file`, 409, 'UNSAFE_PREVIEW_COMPOSE');
       if (service.build) {
         const build = typeof service.build === 'string' ? { context: service.build } : service.build;
-        _validateLocalPath(root, base, build.context || '.', `Preview service ${name} build context`, { directory: true });
+        _validateLocalPath(root, base, build.context || '.', `Preview service ${name} build context`, { directory: true, resolved: !!resolvedModel });
         for (const key of ['additional_contexts', 'cache_from', 'cache_to', 'secrets', 'ssh', 'entitlements', 'network']) {
           if (build[key]) throw _httpError(`Preview service ${name} build cannot use ${key}`, 409, 'UNSAFE_PREVIEW_COMPOSE');
         }
         if (build.dockerfile) {
           _validateLocalPath(root, path.resolve(base, build.context || '.'), build.dockerfile,
-            `Preview service ${name} Dockerfile`);
+            `Preview service ${name} Dockerfile`, { resolved: !!resolvedModel });
         }
       }
     }
@@ -371,7 +399,7 @@ function _validatePreviewCompose(composeFiles, directory) {
 
 function _guardrailOverride(composeFiles, environment, config, directory) {
   const serviceNames = _validatePreviewCompose(composeFiles, directory);
-  const services = {};
+  const services = Object.create(null);
   for (const name of serviceNames) {
     services[name] = {
       cpus: String(config.cpu_limit),
@@ -379,8 +407,9 @@ function _guardrailOverride(composeFiles, environment, config, directory) {
       pids_limit: 256,
       scale: 1,
       deploy: {
+        mode: 'replicated',
         replicas: 1,
-        resources: { limits: { cpus: String(config.cpu_limit), memory: `${config.memory_limit_mb}m` } },
+        resources: { limits: { cpus: String(config.cpu_limit), memory: `${config.memory_limit_mb}m`, pids: 256 } },
       },
       labels: {
         'docker-dash.preview': 'true',
@@ -391,6 +420,46 @@ function _guardrailOverride(composeFiles, environment, config, directory) {
     };
   }
   return YAML.stringify({ services });
+}
+
+function _writePreviewControlFile(filename, content) {
+  try {
+    fs.writeFileSync(filename, content, { flag: 'wx', mode: 0o600 });
+  } catch {
+    throw _httpError('Preview checkout contains a reserved control file', 409, 'UNSAFE_PREVIEW_COMPOSE');
+  }
+}
+
+function _resolvedPreviewCompose(files, directory, environment, config, cliEnv) {
+  let model;
+  try {
+    const args = ['compose'];
+    for (const file of files) args.push('-f', file);
+    args.push('--env-file', path.join(directory, '.env.preview'), '-p', environment.project_name, 'config', '--format', 'json');
+    const output = git._execFile('docker', args, {
+      cwd: directory, timeout: 30000, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8', stdio: 'pipe', env: cliEnv,
+    });
+    model = JSON.parse(output);
+  } catch {
+    // Compose diagnostics may contain interpolated preview secrets.
+    throw _httpError('Preview Compose configuration could not be resolved safely', 409, 'UNSAFE_PREVIEW_COMPOSE');
+  }
+  const names = _validatePreviewCompose(files, directory, { resolvedModel: model, projectName: environment.project_name });
+  for (const name of names) {
+    const service = model.services[name];
+    if (Number(service.cpus) !== Number(config.cpu_limit)
+        || Number(service.mem_limit) !== Number(config.memory_limit_mb) * 1024 * 1024
+        || Number(service.deploy?.resources?.limits?.cpus) !== Number(config.cpu_limit)
+        || Number(service.deploy?.resources?.limits?.memory) !== Number(config.memory_limit_mb) * 1024 * 1024
+        || service.pids_limit !== 256 || service.deploy?.resources?.limits?.pids !== 256
+        || service.deploy?.replicas !== 1
+        || service.labels?.['docker-dash.preview.id'] !== String(environment.id)) {
+      throw _httpError('Resolved preview resource guardrails do not match the policy', 409, 'UNSAFE_PREVIEW_COMPOSE');
+    }
+  }
+  // Compose config already serializes literal dollar signs for round-tripping.
+  // Preserve that representation rather than interpreting PR YAML again.
+  return JSON.stringify(model);
 }
 
 function _previewCliEnvironment(source) {
@@ -435,19 +504,20 @@ async function deploy(previewId) {
     });
     const files = _composeFiles(stack, checkout.directory);
     const overridePath = path.join(checkout.directory, '.docker-dash-preview.yml');
-    fs.writeFileSync(overridePath, _guardrailOverride(files, environment, config, checkout.directory), 'utf8');
+    _writePreviewControlFile(overridePath, _guardrailOverride(files, environment, config, checkout.directory));
     const envPath = path.join(checkout.directory, '.env.preview');
     const envLines = (config.variables || []).map(item => _envLine(item.key, item.value));
     envLines.push(_envLine('DD_PREVIEW_ID', id), _envLine('DD_PREVIEW_PR', environment.pr_number));
     if (environment.url) envLines.push(_envLine('DD_PREVIEW_URL', environment.url));
-    fs.writeFileSync(envPath, `${envLines.join('\n')}\n`, { mode: 0o600 });
-
-    const args = ['compose'];
-    for (const file of [...files, overridePath]) args.push('-f', file);
-    args.push('--env-file', envPath, '-p', environment.project_name, 'up', '-d', '--remove-orphans');
+    _writePreviewControlFile(envPath, `${envLines.join('\n')}\n`);
     const dockerEnv = git.getDockerCliEnvironment(environment.host_id);
     try {
       const cliEnv = _previewCliEnvironment(dockerEnv.env);
+      const resolvedPath = path.join(checkout.directory, '.docker-dash-preview.resolved.json');
+      _writePreviewControlFile(resolvedPath,
+        _resolvedPreviewCompose([...files, overridePath], checkout.directory, environment, config, cliEnv));
+      const args = ['compose', '-f', resolvedPath, '--env-file', envPath, '-p', environment.project_name,
+        'up', '-d', '--remove-orphans'];
       git._execFile('docker', args, {
         cwd: checkout.directory, timeout: 300000, encoding: 'utf8', stdio: 'pipe', env: cliEnv,
       });
@@ -481,15 +551,18 @@ async function remove(previewId, { reason = 'manual' } = {}) {
     let composeCleaned = false;
     if (stack && fs.existsSync(directory)) {
       try {
-        const files = _composeFiles(stack, directory);
-        const overridePath = path.join(directory, '.docker-dash-preview.yml');
-        const args = ['compose'];
-        for (const file of [...files, ...(fs.existsSync(overridePath) ? [overridePath] : [])]) args.push('-f', file);
+        // Cleanup must not reinterpret the original, untrusted PR files. Older
+        // previews without a validated snapshot use the label-scoped fallback.
+        const resolvedPath = path.join(directory, '.docker-dash-preview.resolved.json');
+        if (!fs.lstatSync(resolvedPath).isFile()) throw new Error('Preview snapshot is unavailable');
+        const model = JSON.parse(fs.readFileSync(resolvedPath, 'utf8'));
+        _validatePreviewCompose([resolvedPath], directory, { resolvedModel: model, projectName: environment.project_name });
+        const args = ['compose', '-f', resolvedPath];
         args.push('-p', environment.project_name, 'down', '--remove-orphans');
         const dockerEnv = git.getDockerCliEnvironment(environment.host_id);
         try {
           git._execFile('docker', args, {
-            cwd: directory, timeout: 120000, encoding: 'utf8', stdio: 'pipe', env: dockerEnv.env,
+            cwd: directory, timeout: 120000, encoding: 'utf8', stdio: 'pipe', env: _previewCliEnvironment(dockerEnv.env),
           });
           composeCleaned = true;
         } finally { dockerEnv.cleanup(); }
@@ -553,6 +626,7 @@ module.exports = {
   deploy, remove, closePullRequest, reapExpired,
   _internals: {
     _canonicalRepository, _projectName, _composeFiles, _validatePreviewCompose,
-    _guardrailOverride, _previewCliEnvironment, _envLine,
+    _guardrailOverride, _previewCliEnvironment, _envLine, _resolvedPreviewCompose,
+    _parsePreviewCompose, _writePreviewControlFile,
   },
 };
