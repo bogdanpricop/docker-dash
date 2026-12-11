@@ -263,7 +263,8 @@ const AIComputePage = {
     } finally { if (token === this._token) this._loading = false; }
   },
   _availabilityControls() {
-    this._container.querySelector('#compute-monitor').disabled = this._connectionAvailable === false;
+    const monitor = this._container.querySelector('#compute-monitor');
+    if (monitor) monitor.disabled = this._connectionAvailable === false;
     if (this._connectionAvailable === false) this._container.querySelectorAll('#compute-workloads button, #compute-catalog [data-deploy], #compute-catalog [data-download]').forEach(button => {
       button.disabled = true; button.title = 'Available after the host connection recovers';
     });
