@@ -65,3 +65,14 @@ to production by deploying Docker Dash; validation data is disposable.
 Production rollout is gated on final CI/image checks, retained consistent
 database/image backups, configuration comparison and post-deployment checks.
 Final deployment evidence and release results are retained on both hosts.
+
+
+## Final policy reconciliation
+
+The final public-image scan no longer reported any of the 18 historically
+reviewed findings. Removed all obsolete x/crypto and system OpenSSL exceptions;
+the policy now contains an empty exception list. The gate accepts that valid
+zero-exception policy and still blocks every new High/Critical finding and
+Trivy Unknown finding. Existing exact-match, expiry, duplicate and drift checks
+remain covered by the policy regression tests. No scanner finding was hidden
+or severity threshold relaxed.
