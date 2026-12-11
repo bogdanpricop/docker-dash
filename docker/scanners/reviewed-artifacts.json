@@ -31,10 +31,10 @@
     },
     "trivy": {
       "path": "/usr/local/bin/trivy",
-      "binarySha256": "f26f53c9f5f1e253ce02b8e875115e61dee476a11f63e46adda1525d2f45686a",
+      "binarySha256": "3647d190e762307964293894ded2ed004bbba855d3d098281d1b9abcefac61f2",
       "metadata": {
         "packages.txt": "e650ee7c0d92212380638b4f3ad25e8b7c3a780f8cdbc7ceaba69d13087acd64",
-        "build-info.txt": "051e48f09ccc915ea7a61cc1d454dd456c0fb2810599b6729f9909e491fdc15d",
+        "build-info.txt": "f676727ece89340204a4c3ad0a2822412513b83743c94d7267b8d98ca063e311",
         "source.json": "ce8a2bb29e0b27e0688f99f058441d0425ae3ceddd62c89b9dd59568dceb34be"
       }
     },
