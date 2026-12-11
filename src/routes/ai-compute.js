@@ -22,7 +22,14 @@ router.use((req, res, next) => {
 });
 const handle = fn => async (req, res, next) => {
   try { res.json(await fn(req)); }
-  catch (err) { if (err.status) res.status(err.status).json({ error: err.message }); else next(err); }
+  catch (err) {
+    const unavailable = require('../services/ai-compute-availability').failure(req.resolvedHostId, err);
+    if (unavailable) {
+      if (unavailable.connection.retryable) res.set('Retry-After', '15');
+      return res.status(503).json(unavailable);
+    }
+    if (err.status) res.status(err.status).json({ error: err.message }); else next(err);
+  }
 };
 const hostId = req => req.resolvedHostId;
 const change = (req, action, details) => {

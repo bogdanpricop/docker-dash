@@ -15,6 +15,10 @@ const WhatsNewPage = {
   // Contributors add their entry to _unreleased below; the release process
   // moves those entries into a new numbered release.
   _releases: [
+    { version: '8.96.55', date: '2026-12-11', title: 'AI Compute connection status', changes: [
+      { type: 'fix', text: 'Offline AI hosts and unavailable private tunnels return a clear connection status instead of Internal server error, with the last saved sample and automatic retry feedback.' },
+      { type: 'improvement', text: 'Model catalog, resource history and operation results remain accessible during host outages. Live actions are disabled until reconnection; authentication and SSH identity failures require attention in Hosts.' },
+    ] },
     { version: '8.96.54', date: '2026-12-11', title: 'SiteWatcher monitoring template', changes: [
       { type: 'feature', text: 'Install SiteWatcher for website uptime, response times, TLS/domain expiry and status pages. Original template contributed by @NikKurkov in PR #33.' },
       { type: 'improvement', text: 'Setup guides explain initial owner creation, local-only access, HTTPS reverse proxies and backups. Each SiteWatcher installation has an isolated data volume.' },

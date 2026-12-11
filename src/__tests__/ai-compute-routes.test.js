@@ -25,6 +25,7 @@ beforeAll(() => {
   app = express(); app.use(express.json());
   app.use((req, _res, next) => { if (req.headers['x-test-role']) req.user = { id: 42, role: req.headers['x-test-role'] }; next(); });
   app.use('/api/ai-compute', require('../routes/ai-compute'));
+  app.use((_err, _req, res, _next) => res.status(500).json({ error: 'Internal server error' }));
 });
 afterAll(() => closeDb());
 beforeEach(() => { jest.clearAllMocks(); service.hosts.mockReturnValue([{ id: host, name: 'Compute', recommended: true }]); service.inventory.mockResolvedValue({ containers: [], hostId: host }); policy.assertAllowed.mockReset(); });
@@ -106,4 +107,56 @@ test('a missing operation on the selected host returns 404 without exposing anot
   const response = await request(app).get(`/api/ai-compute/jobs/other-host-operation?hostId=${host}`).set('x-test-role', 'admin');
   expect(response.status).toBe(404);
   expect(service.getJob).toHaveBeenCalledWith(host, 'other-host-operation');
+});
+
+
+test.each(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET'])(
+  'known transport failure %s is a safe, retryable 503', async code => {
+    service.inventory.mockRejectedValueOnce(Object.assign(new Error('private credential must never be returned'), { code }));
+    const response = await request(app).get('/api/ai-compute/inventory?hostId=' + host).set('x-test-role', 'admin');
+    expect(response.status).toBe(503); expect(response.headers['retry-after']).toBe('15');
+    expect(response.body).toMatchObject({ code: 'AI_HOST_UNAVAILABLE', connection: { state: 'unavailable', retryable: true } });
+    expect(response.body.error).toContain('AI host unavailable');
+    expect(JSON.stringify(response.body)).not.toMatch(/private credential|Internal server error/);
+  });
+
+test('an initial SSH attempt is connecting; a recorded unreachable host is unavailable with dated saved data', async () => {
+  const db = getDb(); db.prepare('UPDATE docker_hosts SET conn_last_error=NULL,conn_last_error_at=NULL WHERE id=?').run(host);
+  const reject = () => service.inventory.mockRejectedValueOnce(Object.assign(new Error('SSH details remain private'), { status: 503, code: 'HOST_CONNECTING' }));
+  reject();
+  let response = await request(app).get('/api/ai-compute/inventory?hostId=' + host).set('x-test-role','admin');
+  expect(response.body.connection.state).toBe('connecting');
+  db.prepare('UPDATE docker_hosts SET conn_last_error=?,conn_last_error_at=? WHERE id=?').run('connect EHOSTUNREACH secret=hidden', '2026-12-11T13:14:00Z', host);
+  db.prepare('INSERT OR REPLACE INTO ai_compute_samples(host_id,bucket,sampled_at,sample_json) VALUES (?,?,?,?)').run(host, 1, '2026-12-11T13:13:00Z', '{}');
+  reject();
+  response = await request(app).get('/api/ai-compute/inventory?hostId=' + host).set('x-test-role','admin');
+  expect(response.body.connection).toMatchObject({ state: 'unavailable', reason: 'unreachable', lastSampleAt: '2026-12-11T13:13:00Z' });
+  expect(JSON.stringify(response.body)).not.toMatch(/hidden|SSH details/);
+});
+
+test.each([['All configured authentication methods failed token=hidden','auth'],['Host key mismatch token=hidden','hostkey']])(
+  'identity/authentication failure requires attention without revealing raw details: %s', async (message, reason) => {
+    getDb().prepare('UPDATE docker_hosts SET conn_last_error=? WHERE id=?').run(message,host);
+    service.inventory.mockRejectedValueOnce(Object.assign(new Error('private exception'), { code: 'HOST_CONNECTION_PAUSED', status: 503 }));
+    const response = await request(app).get('/api/ai-compute/inventory?hostId=' + host).set('x-test-role','admin');
+    expect(response.status).toBe(503); expect(response.headers['retry-after']).toBeUndefined();
+    expect(response.body.connection).toMatchObject({ state: 'blocked', reason, retryable: false });
+    expect(JSON.stringify(response.body)).not.toMatch(/hidden|private exception/);
+  });
+
+test('unexpected programming errors remain 500; recovered inventory is returned normally', async () => {
+  service.inventory.mockRejectedValueOnce(new TypeError('secret internal stack'));
+  const failed = await request(app).get('/api/ai-compute/inventory?hostId=' + host).set('x-test-role','admin');
+  expect(failed.status).toBe(500); expect(failed.body.code).toBeUndefined();
+  expect(JSON.stringify(failed.body)).not.toContain('secret');
+  const recovered = await request(app).get('/api/ai-compute/inventory?hostId=' + host).set('x-test-role','admin');
+  expect(recovered.status).toBe(200); expect(recovered.body.containers).toEqual([]);
+});
+
+
+test('metrics outages use the same safe status without changing workloads', async () => {
+  require('../services/ai-compute-metrics').sample.mockRejectedValueOnce(Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' }));
+  const response = await request(app).get('/api/ai-compute/metrics?hostId=' + host).set('x-test-role','admin');
+  expect(response.status).toBe(503); expect(response.body.connection.reason).toBe('refused');
+  expect(service.execute).not.toHaveBeenCalled();
 });

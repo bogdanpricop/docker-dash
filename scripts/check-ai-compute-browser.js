@@ -40,6 +40,7 @@ async function main() {
           if(url.includes('/connection')) { if(window.deferConnection) await new Promise(resolve => { window.resolveConnection=resolve; }); return { name:'DGX <img src=x onerror=alert(1)>', configurationAvailable:true, endpoint:'172.23.0.1',port:12223,authentication:'SSH key',socket:'/var/run/docker.sock',fingerprint:'SHA256:public',recordStatus:'recorded',deployment:{title:'Private tunnel',route:['DGX → VPS'],protections:['Key-only account <img src=x>'],operations:['Keepalives'],verifiedAt:new Date().toISOString()}}; }
           if(url.includes('/containers/'))return {lines:['safe <img src=x onerror=alert(1)> log'],truncated:false};
           if (url.includes('/inventory')) {
+            if (window.offline) throw Object.assign(new Error('AI host unavailable. Check the device and private tunnel.'), { status: 503, body: { connection: { state: 'unavailable', reason: 'refused', retryable: true, lastSampleAt: '2026-12-11T13:13:00Z' } } });
             if (window.failOperationInventory && AIComputePage._syncingOperation) { window.failOperationInventory = false; throw new Error('Temporary Docker connection outage'); }
             return { hostId: requested, containers: [c], monitoring: false, architecture: 'aarch64' };
           }
@@ -262,7 +263,22 @@ async function main() {
     await new Promise(resolve => setTimeout(resolve, 250));
     assert.equal(await page.$('#compute-connection-close'), null);
     await page.evaluate(async () => { window.deferConnection=false; window.failMetrics=true; await AIComputePage._refresh(); });
-    assert.match(await page.$eval('#compute-host', e => e.textContent), /Connection unavailable/);
+    assert.match(await page.$eval('#compute-host', e => e.textContent), /Connected/);
+    assert.match(await page.$eval('#compute-error', e => e.textContent), /Host metrics unavailable/);
+    await page.evaluate(async () => { window.offline = true; await AIComputePage._refresh(); });
+    assert.match(await page.$eval('#compute-host', e => e.textContent), /Connection unavailable.*Last saved sample/);
+    assert.match(await page.$eval('#compute-error', e => e.textContent), /Checking again automatically/);
+    assert.ok(await page.$('#compute-catalog [data-deploy]:disabled'));
+    assert.equal(await page.$('#compute-workloads button:not(:disabled)'), null);
+    assert.ok(await page.$('#compute-chart-0'));
+    assert.doesNotMatch(await page.$eval('#test', e => e.textContent), /Internal server error/);
+    await page.evaluate(async () => { await AIComputePage.render(document.getElementById('test')); });
+    assert.match(await page.$eval('#compute-workloads', e => e.textContent), /Live workloads are unavailable/);
+    assert.ok(await page.$('#compute-catalog [data-deploy]:disabled'));
+    await page.evaluate(async () => { window.offline = false; window.failMetrics = false; await AIComputePage._refresh(); });
+    assert.equal(await page.$eval('#compute-host', e => e.dataset.connectionState), 'connected');
+    assert.ok(await page.$('#compute-catalog [data-deploy]:not(:disabled)'));
+    assert.ok(await page.$('#compute-workloads [data-probe]:not(:disabled)'));
     assert.ok(await page.$('#compute-connection-info'));
     assert.deepEqual(errors, []);
     console.log('AI Compute browser: immediate feedback, serialized 2s job polling, automatic completion/error refresh, outage recovery, terminal cleanup, host/disposal guards and existing service controls passed.');

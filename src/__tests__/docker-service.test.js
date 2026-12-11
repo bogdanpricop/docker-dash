@@ -528,6 +528,9 @@ describe('DockerService (src/services/docker.js)', () => {
       name: 'remote-ssh',
       sshConfig: { host: 'h', user: 'u' },
     })).toThrow(/SSH tunnel.*starting/);
+    try { dockerService._createConnection({ connectionType: 'ssh', id: 999, name: 'remote-ssh' }); }
+    catch (error) { expect(error).toMatchObject({ status: 503, code: 'HOST_CONNECTING' }); }
+
   });
 
   // v8.7.44 — Podman detection contract.
