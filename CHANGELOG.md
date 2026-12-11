@@ -11,6 +11,8 @@ All notable changes to Docker Dash are documented here.
   binding, persistent per-stack data and a first-party digest-pinned image.
 - Apply Docker healthchecks, validate dependency graphs before deployment and
   wait for healthy dependencies with bounded, actionable failure handling.
+- Update ws to 8.23.2 and the Go build toolchain to 1.27.5 to resolve
+  the existing WebSocket/npm and Go standard-library CI security findings.
 - Show the dated upstream image scan limitations and require explicit risk
   acknowledgement before installing this optional application.
 - Resolve bounded YAML merges while keeping the built-in recipe explicit for

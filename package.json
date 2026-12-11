@@ -43,7 +43,7 @@
     "simple-git": "^4.0.2",
     "ssh2": "^1.17.0",
     "tar-stream": "3.2.2",
-    "ws": "^8.22.1",
+    "ws": "^8.23.2",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
@@ -57,9 +57,9 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "canvas": "^3.2.3",
-    "deepmerge": "file:vendor/deepmerge",
     "chart.js": "^4.5.1",
     "codemirror": "^6.0.2",
+    "deepmerge": "file:vendor/deepmerge",
     "esbuild": "0.28.2",
     "eslint": "^10.12.0",
     "gif-encoder-2": "^1.0.5",

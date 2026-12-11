@@ -1,11 +1,11 @@
 # Scanner security rebuilds
 
 These build modules use upstream Trivy 0.75.0 and Grype 0.121.3 source
-with fixed dependency versions and Go 1.27.4. The root Dockerfile consumes this
+with fixed dependency versions and Go 1.27.5. The root Dockerfile consumes this
 build stage. Integration alone is not a claim that the production image is clean;
 the final image vulnerability gate remains mandatory.
 The same artifact stage also builds Docker CLI 29.8.2 from its verified upstream
-module with Go 1.27.4 and pinned gRPC/telemetry updates. Its version is
+module with Go 1.27.5 and pinned gRPC/telemetry updates. Its version is
 `29.8.2+dd.2`; `build-cli.sh` records its source and binary provenance separately.
 Compose 5.6.0 is also rebuilt from its verified upstream module, without source
 patches, using containerd 2.4.2 and x/crypto 0.57.0. Its version is `5.6.0+dd.3`.
