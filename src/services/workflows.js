@@ -177,9 +177,15 @@ class WorkflowService {
           const controller = new AbortController();
           const t = setTimeout(() => controller.abort(), 10_000);
           try {
+            // Security (2026-12 audit H8): validate the destination (blocks
+            // link-local/IMDS, optional private-range block) and never follow
+            // redirects — matching webhooks.js/notificationChannels.js.
+            const { assertSafeOutboundUrl } = require('../utils/http-url');
+            await assertSafeOutboundUrl(actionConfig.url);
             await fetch(actionConfig.url, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
+              redirect: 'manual',
               body: JSON.stringify({
                 rule: rule.name, trigger: rule.trigger_type,
                 container: target.container_name, timestamp: new Date().toISOString(),

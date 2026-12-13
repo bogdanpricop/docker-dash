@@ -14,23 +14,36 @@ function _newToken() {
   return crypto.randomBytes(32).toString('base64url');
 }
 
+// Security (2026-12 audit H8d): the token column stores sha256(token) for
+// lookup; token_enc holds the encrypted copy for admin display.
+function _withRawToken(row) {
+  if (!row) return row;
+  const { token_enc, token: _token, ...rest } = row;
+  let raw = null;
+  if (token_enc) {
+    try { raw = require('../utils/crypto').decrypt(token_enc); } catch { raw = null; }
+  }
+  return { ...rest, token: raw };
+}
+
 function getByContainer(hostId, containerId) {
   const db = getDb();
-  return db.prepare(
+  return _withRawToken(db.prepare(
     'SELECT * FROM container_webhooks WHERE host_id = ? AND container_id = ?'
-  ).get(hostId, containerId);
+  ).get(hostId, containerId));
 }
 
 function getByToken(token) {
   const db = getDb();
-  return db.prepare('SELECT * FROM container_webhooks WHERE token = ?').get(token);
+  const { sha256 } = require('../utils/crypto');
+  return db.prepare('SELECT * FROM container_webhooks WHERE token = ?').get(sha256(String(token || '')));
 }
 
 function list(hostId) {
   const db = getDb();
   return db.prepare(
     'SELECT * FROM container_webhooks WHERE host_id = ? ORDER BY created_at DESC'
-  ).all(hostId);
+  ).all(hostId).map(_withRawToken);
 }
 
 function create({ hostId, containerId, containerName, action }, userId) {
@@ -41,10 +54,11 @@ function create({ hostId, containerId, containerName, action }, userId) {
   const db = getDb();
   const existing = getByContainer(hostId, containerId);
   if (existing) throw Object.assign(new Error('Webhook already exists for this container'), { status: 409 });
+  const { sha256, encrypt } = require('../utils/crypto');
   const result = db.prepare(`
-    INSERT INTO container_webhooks (host_id, container_id, container_name, token, action, created_by)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(hostId, containerId, containerName || null, token, action, userId || null);
+    INSERT INTO container_webhooks (host_id, container_id, container_name, token, token_enc, action, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(hostId, containerId, containerName || null, sha256(token), encrypt(token), action, userId || null);
   return { id: result.lastInsertRowid, token, action };
 }
 

@@ -179,9 +179,20 @@ router.post('/s3', requireAuth, requireRole('admin'), writeable, async (req, res
     const dbPath = config.db.path;
     if (!fs.existsSync(dbPath)) return res.status(404).json({ error: 'Database file not found' });
 
-    const fileContent = fs.readFileSync(dbPath);
+    // Security (2026-12 audit H5): take a consistent snapshot via the SQLite
+    // backup API (a raw read of a WAL-mode DB can be inconsistent) and encrypt
+    // it like every other off-site backup when a key is configured.
+    const { getDb } = require('../db');
+    const tmpSnap = `${dbPath}.s3-snap-${Date.now()}`;
+    await getDb().backup(tmpSnap);
+    let fileContent;
+    try { fileContent = fs.readFileSync(tmpSnap); } finally { try { fs.unlinkSync(tmpSnap); } catch { /* best effort */ } }
+    const encKeyManual = process.env.BACKUP_ENCRYPTION_KEY;
+    const useEncManual = encKeyManual && encKeyManual.length >= 32;
+    if (useEncManual) fileContent = require('../utils/backup-crypto').encryptBackup(fileContent, encKeyManual);
+
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const key = `${prefix || 'docker-dash'}/${timestamp}-docker-dash.db`;
+    const key = `${prefix || 'docker-dash'}/${timestamp}-docker-dash.db${useEncManual ? '.enc' : ''}`;
     const date = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
     const dateShort = date.substring(0, 8);
     const reg = region || 'us-east-1';

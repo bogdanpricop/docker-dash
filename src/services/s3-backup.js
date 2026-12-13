@@ -151,9 +151,19 @@ async function uploadBackup() {
     // Create a backup file
     await db.backup(tempFile);
     const stat = fs.statSync(tempFile);
-    const body = fs.readFileSync(tempFile);
+    let body = fs.readFileSync(tempFile);
 
-    const objectKey = `docker-dash/backup-${ts}.db`;
+    // Security (2026-12 audit H5): never ship the raw SQLite file to S3 when a
+    // backup key is configured — plaintext rows include webhook tokens.
+    const encKey = process.env.BACKUP_ENCRYPTION_KEY;
+    const useEnc = encKey && encKey.length >= 32;
+    if (useEnc) {
+      body = require('../utils/backup-crypto').encryptBackup(body, encKey);
+    } else {
+      log.warn('S3 backup uploaded UNENCRYPTED — set BACKUP_ENCRYPTION_KEY (>=32 chars) to encrypt off-site backups');
+    }
+
+    const objectKey = `docker-dash/backup-${ts}.db${useEnc ? '.enc' : ''}`;
     await _s3Put(config.s3.bucket, objectKey, body, 'application/octet-stream');
 
     _lastBackup = {

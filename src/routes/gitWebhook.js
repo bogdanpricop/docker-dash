@@ -10,6 +10,25 @@ const log = require('../utils/logger')('git-webhook');
 
 const router = Router();
 
+// Security (2026-12 audit H8c): replay suppression. A captured signed delivery
+// could be replayed to force redeploys (it redeploys HEAD, so the blast radius
+// is a deploy/DoS lever, not an old commit). Dedupe on the provider's delivery
+// id for 15 minutes. In-memory per instance — HA replicas each keep their own
+// window, which still collapses the repeated-replay case.
+const _seenDeliveries = new Map(); // `${stackId}:${deliveryId}` → timestamp
+const DELIVERY_TTL_MS = 15 * 60 * 1000;
+function _isDuplicateDelivery(stackId, deliveryId) {
+  const now = Date.now();
+  if (_seenDeliveries.size > 2000) {
+    for (const [k, t] of _seenDeliveries) { if (now - t > DELIVERY_TTL_MS) _seenDeliveries.delete(k); }
+  }
+  const key = `${stackId}:${deliveryId}`;
+  const prev = _seenDeliveries.get(key);
+  if (prev && now - prev <= DELIVERY_TTL_MS) return true;
+  _seenDeliveries.set(key, now);
+  return false;
+}
+
 router.post('/:token', signedWebhookJson('2mb'), async (req, res) => {
   if (!hasSignedBody(req)) return res.status(415).json({ error: 'An application/json webhook body is required' });
   const { token } = req.params;
@@ -45,6 +64,17 @@ router.post('/:token', signedWebhookJson('2mb'), async (req, res) => {
         log.warn('Webhook signature invalid', { stackId: stack.id, provider });
         return res.status(401).json({ error: 'Invalid signature' });
       }
+    }
+
+    // Replay suppression (2026-12 audit H8c) — after signature validation so
+    // an attacker can't poison the dedup cache with unsigned requests.
+    const deliveryId = String(
+      req.headers['x-github-delivery'] || req.headers['x-gitlab-event-uuid']
+      || req.headers['x-gitea-delivery'] || req.headers['x-request-uuid'] || ''
+    ).slice(0, 100);
+    if (deliveryId && _isDuplicateDelivery(stack.id, deliveryId)) {
+      log.warn('Webhook ignored: duplicate delivery id', { stackId: stack.id, deliveryId });
+      return res.status(200).json({ status: 'ignored', reason: 'duplicate_delivery' });
     }
 
     // 3. Pull-request preview lifecycle. This path is GitHub-only for the

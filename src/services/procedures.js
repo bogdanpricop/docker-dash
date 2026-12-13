@@ -370,8 +370,12 @@ class ProcedureService {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 10_000);
         try {
+          // Security (2026-12 audit H8): destination guard + no redirects.
+          const { assertSafeOutboundUrl } = require('../utils/http-url');
+          await assertSafeOutboundUrl(config.url);
           const response = await fetch(config.url, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
+            redirect: 'manual',
             body: JSON.stringify({
               procedure: procedure.name, run_id: runId,
               ...(config.payload || {}), timestamp: new Date().toISOString(),

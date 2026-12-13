@@ -392,7 +392,6 @@ function startAll() {
       const db = getDb();
       const path = require('path');
       const fss = require('fs');
-      const crypto = require('crypto');
 
       // FIX #29: Write to /data/backups/ subdir
       const backupDir = path.join(process.env.DATA_DIR || '/data', 'backups');
@@ -435,16 +434,12 @@ function startAll() {
       db.backup(tempPath).then(() => {
         try {
           if (useEnc) {
-            // AES-256-GCM encryption: 16-byte salt + 12-byte nonce + 16-byte tag + ciphertext
-            const salt = crypto.randomBytes(16);
-            const nonce = crypto.randomBytes(12);
-            const keyBytes = crypto.createHash('sha256').update(encKey).digest();
-            const cipher = crypto.createCipheriv('aes-256-gcm', keyBytes, nonce);
+            // Security (2026-12 audit H6): versioned format with a real KDF —
+            // scrypt over the per-file salt. The old format derived the key as
+            // a bare sha256(key) and never used the salt it wrote.
+            const { encryptBackup } = require('../utils/backup-crypto');
             const plain = fss.readFileSync(tempPath);
-            const ciphertext = Buffer.concat([cipher.update(plain), cipher.final()]);
-            const tag = cipher.getAuthTag();
-            // Header: salt(16) + nonce(12) + tag(16) = 44 bytes
-            const out = Buffer.concat([salt, nonce, tag, ciphertext]);
+            const out = encryptBackup(plain, encKey);
             fss.writeFileSync(encryptedTempPath, out, { mode: 0o600 });
             fss.renameSync(encryptedTempPath, backupPath);
             fss.unlinkSync(tempPath);

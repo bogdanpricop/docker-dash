@@ -27,7 +27,17 @@ async function _listStacksOnHost(hostId) {
 
 async function _uploadToTargets(date, fileName, jsonString) {
   const folder = `/docker-dash/stacks/${date}`;
-  const buf = Buffer.from(jsonString, 'utf8');
+  let buf = Buffer.from(jsonString, 'utf8');
+  // Security (2026-12 audit H5): stack bundles carry full Config.Env and the
+  // compose file — encrypt them before any off-site upload. Redaction is not
+  // an option here because bundles must stay restorable with full fidelity.
+  const encKey = process.env.BACKUP_ENCRYPTION_KEY;
+  if (encKey && encKey.length >= 32) {
+    buf = require('../utils/backup-crypto').encryptBackup(buf, encKey);
+    fileName = `${fileName}.enc`;
+  } else {
+    log.warn('Stack archive uploaded UNENCRYPTED — set BACKUP_ENCRYPTION_KEY (>=32 chars) to encrypt off-site stack bundles');
+  }
   const errors = [];
   let enabledTargets = 0;
 
@@ -44,7 +54,8 @@ async function _uploadToTargets(date, fileName, jsonString) {
     try {
       const s3 = require('../services/s3-backup');
       if (typeof s3.uploadObject === 'function') {
-        await s3.uploadObject(`docker-dash/stacks/${date}/${fileName}`, buf, 'application/json');
+        await s3.uploadObject(`docker-dash/stacks/${date}/${fileName}`, buf,
+          fileName.endsWith('.enc') ? 'application/octet-stream' : 'application/json');
       } else {
         // s3-backup.uploadObject not yet available — skip silently for now.
         // The S3 path is best-effort here; the canonical S3 backup is the

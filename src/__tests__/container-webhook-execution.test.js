@@ -76,7 +76,9 @@ test('recreate uses the existing guarded replacement and advances the same webho
   const result = await request(app).post('/webhook/container/' + body.token).expect(200);
   expect(result.body.operationId).toBe('op-fixture');
   expect(replace).toHaveBeenCalledWith(expect.objectContaining({ docker: daemon, imageId, hostId: 1 }));
-  expect(getDb().prepare('SELECT container_id FROM container_webhooks WHERE token = ?').get(body.token).container_id).toBe('replacement-fixture');
+  // The token column stores sha256(token) since the 2026-12 H8d migration.
+  const { sha256 } = require('../utils/crypto');
+  expect(getDb().prepare('SELECT container_id FROM container_webhooks WHERE token = ?').get(sha256(body.token)).container_id).toBe('replacement-fixture');
 });
 
 test('read-only mode stops valid triggers before daemon access', async () => {

@@ -244,6 +244,7 @@ class GitService {
     const db = getDb();
     this._validateStackName(data.stack_name);
     this._validateRepoUrl(data.repo_url);
+    this._validateBranch(data.branch);
     if (data.compose_path) this._validateComposePath(data.compose_path);
 
     const existing = db.prepare('SELECT id FROM git_stacks WHERE stack_name = ?').get(data.stack_name);
@@ -318,6 +319,12 @@ class GitService {
 
     if (data.rolloutPolicy !== undefined && data.rollout_policy === undefined) {
       data.rollout_policy = data.rolloutPolicy;
+    }
+
+    this._validateBranch(data.branch); // 2026-12 audit H7
+    // Adjacent gap found while fixing H7: create validated compose_path, update did not.
+    if (data.compose_path !== undefined && data.compose_path !== null && data.compose_path !== '') {
+      this._validateComposePath(data.compose_path);
     }
 
     const sets = [];
@@ -530,19 +537,31 @@ class GitService {
 
   // ─── Webhook / Auto-Deploy ────────────────────────────
 
+  // Security (2026-12 audit H8d): the DB stores sha256(token) as the lookup
+  // key plus encrypted copies; the raw secret never sits in plaintext at rest.
   generateWebhookConfig(stackId) {
     const db = getDb();
+    const { sha256, encrypt } = require('../utils/crypto');
     const token = generateToken(24);
     const secret = generateToken(16);
-    db.prepare('UPDATE git_stacks SET webhook_token = ?, webhook_secret = ?, updated_at = ? WHERE id = ?')
-      .run(token, secret, now(), stackId);
+    db.prepare(`UPDATE git_stacks SET webhook_token = ?, webhook_token_enc = ?,
+                webhook_secret = NULL, webhook_secret_enc = ?, updated_at = ? WHERE id = ?`)
+      .run(sha256(token), encrypt(token), encrypt(secret), now(), stackId);
     return { token, secret };
   }
 
   getStackByWebhookToken(token) {
     if (!token) return null;
     const db = getDb();
-    return db.prepare('SELECT * FROM git_stacks WHERE webhook_token = ?').get(token) || null;
+    const { sha256, decrypt } = require('../utils/crypto');
+    const row = db.prepare('SELECT * FROM git_stacks WHERE webhook_token = ?').get(sha256(String(token)));
+    if (!row) return null;
+    // Expose the raw secret in-memory only, for HMAC signature verification.
+    if (row.webhook_secret_enc) {
+      try { row.webhook_secret = decrypt(row.webhook_secret_enc); }
+      catch { row.webhook_secret = null; }
+    }
+    return row;
   }
 
   updateAutoDeployConfig(stackId, data) {
@@ -1614,6 +1633,19 @@ class GitService {
       throw new Error('Stack name must be lowercase alphanumeric with hyphens/underscores only');
     }
     if (name.length > 100) throw new Error('Stack name too long (max 100)');
+  }
+
+  // Security (2026-12 audit H7): a branch is a git ref, never an option. A
+  // value starting with '-' would be parsed as a CLI flag by fetch/pull/push
+  // (simple-git blocks the worst flags, but not all), and '..' is a revision
+  // range operator.
+  _validateBranch(branch) {
+    if (branch === undefined || branch === null || branch === '') return;
+    if (typeof branch !== 'string') throw new Error('Branch must be a string');
+    if (branch.length > 200) throw new Error('Branch name too long (max 200)');
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) || branch.includes('..')) {
+      throw new Error('Invalid branch name: must start with a letter/digit and contain only letters, digits, ".", "_", "/", "-"');
+    }
   }
 
   _validateRepoUrl(url) {

@@ -42,8 +42,10 @@ function _assertStackAccess(req, stack, required = 'view') {
 }
 
 function publicStack(stack) {
-  const { webhook_token, webhook_secret, env_overrides, ...details } = stack;
-  return { ...details, webhook_configured: Boolean(webhook_token || webhook_secret),
+  // webhook_token holds the lookup hash since the 2026-12 H8d migration; the
+  // *_enc columns hold the encrypted credentials. None of them leave the API.
+  const { webhook_token, webhook_secret, webhook_token_enc, webhook_secret_enc, env_overrides, ...details } = stack;
+  return { ...details, webhook_configured: Boolean(webhook_token || webhook_secret || webhook_token_enc || webhook_secret_enc),
     env_override_count: Object.keys(env_overrides || {}).length };
 }
 
@@ -341,12 +343,24 @@ router.post('/stacks/:id/webhook/regenerate', requireAuth, requireRole('admin'),
 router.get('/stacks/:id/webhook-url', requireAuth, requireRole('admin'), (req, res) => {
   const stack = gitService.getStack(parseInt(req.params.id));
   if (!stack) return res.status(404).json({ error: 'Git stack not found' });
-  if (!stack.webhook_token) return res.json({ configured: false });
+  // Since the 2026-12 H8d migration webhook_token holds a lookup hash; the raw
+  // credentials come from the encrypted copies.
+  if (!stack.webhook_token_enc) return res.json({ configured: false });
 
+  const { decrypt } = require('../utils/crypto');
+  let rawToken, rawSecret = null;
+  try {
+    rawToken = decrypt(stack.webhook_token_enc);
+    if (stack.webhook_secret_enc) rawSecret = decrypt(stack.webhook_secret_enc);
+  } catch {
+    return res.status(409).json({ error: 'Webhook credentials cannot be decrypted (ENCRYPTION_KEY changed?) — regenerate the webhook' });
+  }
+
+  res.set('Cache-Control', 'no-store');
   res.json({
     configured: true,
-    webhookUrl: webhookUrl(stack.webhook_token),
-    webhookSecret: stack.webhook_secret,
+    webhookUrl: webhookUrl(rawToken),
+    webhookSecret: rawSecret,
     provider: stack.webhook_provider,
   });
 });
