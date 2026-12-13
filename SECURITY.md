@@ -282,7 +282,7 @@ If you discover a security vulnerability in Docker Dash, please report it respon
 - **Password policy** — minimum 12 characters + uppercase, lowercase, digit and symbol + common password rejection, enforced via single `validatePassword()` on all password-setting flows (change-password, reset-password, create-user, token-based reset)
 
 ### Encryption & Secrets
-- **AES-256-GCM** encryption for credentials at rest (Git tokens, SSH keys, registry passwords, notification tokens)
+- **AES-256-GCM** encryption for credentials at rest (Git tokens, SSH keys, registry passwords, notification tokens; since 2026-12 also git/container webhook secrets — tokens are stored as SHA-256 lookup hashes plus encrypted display copies)
 - **scrypt KDF** for encryption key derivation (N=16384, r=8, p=1) — not improvised padding
 - **Startup validation** — calls `process.exit(1)` in production if APP_SECRET < 32 chars or ENCRYPTION_KEY < 16 chars, or if either matches a known default value
 - **No hardcoded credentials** in source code (verified by automated scan)
@@ -347,19 +347,15 @@ If you discover a security vulnerability in Docker Dash, please report it respon
 
 The following are conscious design decisions, not oversights. Each represents a tradeoff between security hardening and product functionality.
 
-### 1. CSP allows `unsafe-eval` (but NOT `unsafe-inline`)
+### 1. CSP script policy is strict `'self'` (updated 2026-12)
 
-**What:** The Content Security Policy permits `eval()` via `'unsafe-eval'` in scriptSrc. Inline scripts (`'unsafe-inline'`) have been **eliminated** as of v5.0.
+**What:** `scriptSrc` is `'self'` — no `'unsafe-eval'` and no `'unsafe-inline'` — and `scriptSrcAttr` is `'none'`. Earlier revisions of this document still described an `'unsafe-eval'` allowance for Chart.js; the directive was removed from the code and the doc drifted (flagged by the 2026-12 external audit).
 
-**Why:** `unsafe-eval` is required by Chart.js 4.x which uses `new Function()` internally. Removing it would require replacing the charting library entirely.
+**What was fixed (v5.0):** All 67 inline event handlers (`onclick=`, `onchange=`, etc.) across 12 files were converted to `addEventListener`.
 
-**What was fixed (v5.0):** All 67 inline event handlers (`onclick=`, `onchange=`, etc.) across 12 files were converted to `addEventListener`. CSP `scriptSrc` no longer includes `'unsafe-inline'`, and `scriptSrcAttr` is set to `'none'`.
+**Remaining:** `styleSrc` still allows `'unsafe-inline'` because inline `style="..."` attributes are used extensively and cannot be eliminated without a CSS-in-JS build step. All scripts, styles and fonts are self-hosted; no third-party origins are allowed (the former Google Fonts reference in `reset-password.html` was removed in 2026-12).
 
-**Remaining:** `styleSrc` still allows `'unsafe-inline'` because inline `style="..."` attributes are used extensively and cannot be eliminated without a CSS-in-JS build step.
-
-**Impact:** XSS via inline `<script>` injection is now blocked by CSP. XSS via `eval()` remains theoretically possible but requires an attacker to inject code that calls eval — mitigated by output escaping (`Utils.escapeHtml()`, 400+ usages).
-
-**Mitigation:** Output escaping on all user-facing content. Helmet.js provides all other security headers. The application never calls `eval()` directly — only Chart.js does internally.
+**Mitigation:** Output escaping on all user-facing content (`Utils.escapeHtml()`, 400+ usages; `Utils.safeHref()` for interpolated link destinations). Helmet.js provides all other security headers.
 
 ### 2. WebSocket accepts authentication token via query string
 

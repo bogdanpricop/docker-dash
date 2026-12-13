@@ -33,6 +33,30 @@ All notable changes to Docker Dash are documented here.
 
 ## [Unreleased]
 
+- Close every confirmed finding of the 2026-12 external security audit
+  (verdicts and evidence in
+  [docs/audits/2026-12-13-external-audit-triage.md](docs/audits/2026-12-13-external-audit-triage.md)):
+  remediation plans execute only server-side (`planId`), translations validate
+  language codes before touching the filesystem, template deploys can no longer
+  bind host paths or replace other stacks' containers as operator, and the
+  nftables firewall removal runs without a shell on both the SSH and agent
+  paths.
+- Redact secret-shaped env/labels on container inspect/export for non-admins
+  and always for the Docker Dash container itself; keep audit-log data
+  admin-only on timeline/search; verify host visibility and stack permissions
+  on the cross-host read routes; authorize WebSocket channel subscriptions and
+  role-gate job/provider/git broadcast delivery.
+- Encrypt S3 and pCloud backups and stack archives with
+  `BACKUP_ENCRYPTION_KEY`, using a versioned format with a real scrypt KDF
+  (legacy backups stay readable; `scripts/decrypt-backup.js` decrypts both).
+  Store webhook credentials as lookup hashes plus encrypted copies, drop
+  webhook redirects, guard outbound destinations against link-local/IMDS
+  targets and deduplicate replayed git webhook deliveries.
+- Fix the reset-password page (its inline script was blocked by the CSP),
+  require the 12-character minimum there, make MFA enrollment session-only,
+  compare CSRF tokens in constant time, resolve symlinks in certificate paths,
+  honor read-only mode in secret rotations and limit global-notification
+  deletion to admins.
 - Review the November OpenSSL CVEs against the apk packages in the production
   image and record time-boxed `vulnerable_code_not_present` gate exceptions
   (expire 2026-12-20) with the evidence in

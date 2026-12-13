@@ -46,8 +46,8 @@ app.use(['/api', '/webhook/container'], (_req, res, next) => {
 // Helmet defaults (v8+) already set HSTS (1yr + includeSubDomains), Referrer-Policy
 // no-referrer, COOP/CORP same-origin, X-Content-Type-Options nosniff, X-XSS-Protection 0.
 // Overrides below:
-//   - CSP: unsafe-eval kept for Chart.js (tracked in SECURITY.md as a known tradeoff);
-//     unsafe-inline for <style> only (no inline scripts — scriptSrcAttr 'none' blocks them).
+//   - CSP: scriptSrc is strict 'self' (no unsafe-eval, no inline scripts —
+//     scriptSrcAttr 'none' blocks handlers); unsafe-inline for <style> only.
 //   - frameguard: tightened from default SAMEORIGIN to DENY — Docker Dash is a standalone
 //     admin UI; no legitimate use case for iframe embedding.
 app.use(helmet({

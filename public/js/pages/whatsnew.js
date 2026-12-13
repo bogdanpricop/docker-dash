@@ -3433,6 +3433,10 @@ const WhatsNewPage = {
   // new numbered release at the top of _releases.
   // Types: feature, fix, improvement, security, breaking
   _unreleased: [
+    { type: 'security', text: 'An external security audit was verified finding by finding and every confirmed issue is closed: remediation plans now execute only as server-generated plans, translations validate language codes before touching files, template deploys cannot bind host paths or replace other stacks\' containers as operator, and nftables firewall removal runs without a shell.' },
+    { type: 'security', text: 'Container inspect/export redact secret-shaped environment variables for non-admin roles — and always for the Docker Dash container itself. Audit-log data is admin-only everywhere, cross-host read routes check host visibility and stack permissions, and WebSocket channels are authorized on subscribe and delivery.' },
+    { type: 'security', text: 'Off-site backups (S3, pCloud) and stack archives are encrypted with BACKUP_ENCRYPTION_KEY using a versioned scrypt-based format; webhook credentials are stored hashed plus encrypted; outbound webhooks refuse link-local/metadata targets and no longer follow redirects; replayed git webhook deliveries are ignored.' },
+    { type: 'fix', text: 'The reset-password page works again (its script was blocked by the content security policy) and enforces the 12-character password minimum. MFA enrollment requires a signed-in session, CSRF tokens compare in constant time, and read-only mode covers secret rotations.' },
     { type: 'fix', text: 'Firewall detection skips backends that are not installed instead of asking them for a sudo password. Detection continues to the installed backend, for example UFW.' },
     { type: 'security', text: 'The November OpenSSL CVEs were reviewed against the production image: the vulnerable QUIC, CMS and DANE code paths are not reachable through any image consumer, and the exceptions are time-boxed until Alpine ships the fixed package.' },
   ],
