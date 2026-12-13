@@ -240,11 +240,31 @@ async function translateBatch({ provider, texts, targetLang, sourceLang = 'en' }
 
 const I18N_DIR = path.join(__dirname, '..', '..', 'public', 'js', 'i18n');
 
+// Security (2026-12 audit C2): a language code reaches path.join + new Function
+// below, so it must never be attacker-shaped. Enforced here at the service
+// level so every route (and future caller) is covered.
+const LANG_RE = /^[a-z]{2,5}(-[A-Z]{2})?$/;
+function _localeFilePath(lang) {
+  if (typeof lang !== 'string' || !LANG_RE.test(lang)) {
+    const err = new Error(`Invalid language code: ${String(lang).slice(0, 32)}`);
+    err.code = 'INVALID_LANG';
+    throw err;
+  }
+  const filePath = path.resolve(I18N_DIR, `${lang}.js`);
+  if (!filePath.startsWith(path.resolve(I18N_DIR) + path.sep)) {
+    const err = new Error('Invalid language code');
+    err.code = 'INVALID_LANG';
+    throw err;
+  }
+  return filePath;
+}
+
 function _loadLocaleTree(lang) {
   // Files register via `i18n.register(code, flag, name, tree)`. We need the
   // `tree` object — 4th arg. Parse the file by requiring it in a sandbox that
-  // captures the register call.
-  const filePath = path.join(I18N_DIR, `${lang}.js`);
+  // captures the register call. The file is always repo content from I18N_DIR
+  // (guaranteed by _localeFilePath), never a user-supplied path.
+  const filePath = _localeFilePath(lang);
   if (!fs.existsSync(filePath)) throw new Error(`Locale file not found: ${lang}.js`);
   const content = fs.readFileSync(filePath, 'utf8');
   // Synthesize a tiny sandbox so we can exec the file
@@ -289,6 +309,7 @@ function listLanguages() {
 }
 
 function listMissingKeys(lang) {
+  _localeFilePath(lang); // throws INVALID_LANG on bad input
   if (lang === 'en') return [];
   const en = _flatten(_loadLocaleTree('en'));
   let target = {};
@@ -362,10 +383,14 @@ function _unflatten(flat) {
 }
 
 function exportLocale(lang) {
+  const localePath = _localeFilePath(lang); // throws INVALID_LANG on bad input
   if (lang === 'en') throw new Error('Cannot export the source (en) locale');
   // Start from existing target tree (if any) + merge in accepted/applied translations
   let base = {};
-  try { base = _flatten(_loadLocaleTree(lang)); } catch { /* fresh language */ }
+  try { base = _flatten(_loadLocaleTree(lang)); } catch (e) {
+    if (e.code === 'INVALID_LANG') throw e;
+    /* fresh language */
+  }
 
   const rows = getDb().prepare(`
     SELECT key, translated_text FROM translations
@@ -377,8 +402,8 @@ function exportLocale(lang) {
   // Need original file header (register call with code + flag + name) — read en.js
   // for structure and substitute from existing file if possible.
   const enFile = fs.readFileSync(path.join(I18N_DIR, 'en.js'), 'utf8');
-  const existingFile = fs.existsSync(path.join(I18N_DIR, `${lang}.js`))
-    ? fs.readFileSync(path.join(I18N_DIR, `${lang}.js`), 'utf8') : null;
+  const existingFile = fs.existsSync(localePath)
+    ? fs.readFileSync(localePath, 'utf8') : null;
 
   // Header: keep first line (strict mode + comment) from existing file if present, else from en.js
   const headerMatch = (existingFile || enFile).match(/^('use strict';[\s\S]*?i18n\.register\([^,]+,[^,]+,[^,]+,)/);

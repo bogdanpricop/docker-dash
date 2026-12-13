@@ -75,12 +75,32 @@ describe('nftables builder', () => {
     const r = nftables.buildApply({ action: 'block', scope: 'host', source_ip: '2001:db8::1', protocol: 'tcp' }, ctx);
     expect(r.commands[0].argv).toEqual(expect.arrayContaining(['ip6', 'saddr', '2001:db8::1', 'drop']));
   });
-  test('remove is a handle-lookup sh -c script keyed on the comment', () => {
-    const rm = nftables.buildRemove({ rule_uuid: 'abc-123', comment_tag: 'APPFW uuid=abc-123' });
-    expect(rm.commands[0].bin).toBe('sh');
-    expect(rm.commands[0].argv[0]).toBe('-c');
-    expect(rm.commands[0].argv[1]).toContain('handle');
-    expect(rm.commands[0].argv[1]).toContain('APPFW uuid=abc-123');
+  test('remove is a two-phase handle flow with no shell involved', () => {
+    expect(nftables.removeNeedsHandle).toBe(true);
+    expect(nftables.buildRemove).toBeUndefined(); // the sh -c/awk path must stay gone
+    const lookup = nftables.buildRemoveLookup();
+    expect(lookup.bin).toBe('nft');
+    expect(lookup.argv).toEqual(['-a', 'list', 'chain', 'inet', 'filter', 'input']);
+    const raw = [
+      'table inet filter {',
+      '  chain input { # handle 1',
+      '    ip saddr 10.0.0.1 tcp dport 22 accept comment "other" # handle 4',
+      '    ip saddr 89.40.10.20 tcp dport 8082 accept comment "APPFW uuid=abc-123" # handle 7',
+      '  }',
+      '}',
+    ].join('\n');
+    expect(nftables.parseRemoveHandle(raw, 'APPFW uuid=abc-123')).toBe(7);
+    expect(nftables.parseRemoveHandle(raw, 'APPFW uuid=missing')).toBeNull();
+    const del = nftables.buildRemoveByHandle(7);
+    expect(del.commands[0].bin).toBe('nft');
+    expect(del.commands[0].argv).toEqual(['delete', 'rule', 'inet', 'filter', 'input', 'handle', '7']);
+  });
+  test('awk/regex metacharacters in a tag cannot reach a command (audit C4)', () => {
+    const evil = 'x/{system("id")}/';
+    // The tag is only ever used as a plain substring in Node — never in a shell.
+    expect(nftables.parseRemoveHandle('nothing here', evil)).toBeNull();
+    expect(() => nftables.buildRemoveByHandle('7; rm -rf /')).toThrow(/Invalid/);
+    expect(() => nftables.buildRemoveByHandle(-1)).toThrow(/Invalid/);
   });
 });
 

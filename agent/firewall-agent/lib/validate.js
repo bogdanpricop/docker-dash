@@ -50,9 +50,57 @@ function validateExpiryMinutes(m) {
 }
 
 // Reason is embedded in a rule comment/tag — keep it human but shell-safe.
+// Security (2026-12 audit C4): '/' removed from the allowlist — it closed the
+// awk regex the old nftables removal built, and no other backend needs it.
 function sanitizeReason(reason) {
   if (!reason) return '';
-  return String(reason).replace(/[^\w .:@/-]/g, '').slice(0, 120).trim();
+  return String(reason).replace(/[^\w .:@-]/g, '').slice(0, 120).trim();
+}
+
+// Shape of the comment tags this app writes: `APPFW uuid=<uuid>[ reason=<text>]`.
+const COMMENT_TAG_RE = /^APPFW(?:_| uuid=)[A-Za-z0-9-]{1,64}( reason=[\w .:@-]{0,120})?$/;
+const RULE_UUID_RE = /^[A-Za-z0-9-]{1,64}$/;
+const CHAIN_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * Security (2026-12 audit C4): /remove used to pass the raw client payload to
+ * the backend builders. Validate every field a builder may consume; anything
+ * else is dropped.
+ */
+function validateRemoveRule(rule) {
+  if (!rule || typeof rule !== 'object') throw new Error('Missing rule');
+  const out = {};
+  if (rule.comment_tag !== undefined && rule.comment_tag !== null && rule.comment_tag !== '') {
+    if (typeof rule.comment_tag !== 'string' || !COMMENT_TAG_RE.test(rule.comment_tag)) {
+      throw new Error('Invalid comment_tag');
+    }
+    out.comment_tag = rule.comment_tag;
+  }
+  if (rule.rule_uuid !== undefined && rule.rule_uuid !== null && rule.rule_uuid !== '') {
+    if (typeof rule.rule_uuid !== 'string' || !RULE_UUID_RE.test(rule.rule_uuid)) {
+      throw new Error('Invalid rule_uuid');
+    }
+    out.rule_uuid = rule.rule_uuid;
+  }
+  if (rule.chain_name !== undefined && rule.chain_name !== null && rule.chain_name !== '') {
+    if (typeof rule.chain_name !== 'string' || !CHAIN_NAME_RE.test(rule.chain_name)) {
+      throw new Error('Invalid chain_name');
+    }
+    out.chain_name = rule.chain_name;
+  }
+  // Spec-rebuilding backends (iptables/firewalld/ufw) need the original tuple —
+  // hold it to the same rules as /apply.
+  if (rule.action !== undefined || rule.scope !== undefined) {
+    const spec = assertSafe({
+      action: rule.action, scope: rule.scope, source_ip: rule.source_ip,
+      destination_port: rule.destination_port, protocol: rule.protocol, reason: rule.reason,
+    });
+    Object.assign(out, spec);
+  }
+  if (!out.comment_tag && !out.rule_uuid && out.action === undefined) {
+    throw new Error('Rule must carry a comment_tag, rule_uuid or a full spec');
+  }
+  return out;
 }
 
 /**
@@ -94,5 +142,5 @@ function assertSafe(spec) {
 module.exports = {
   ACTIONS, SCOPES, PROTOCOLS, DANGEROUS,
   validateIp, validateCidrOrIp, validatePort, validateProtocol, validateScope,
-  validateAction, validateExpiryMinutes, sanitizeReason, assertSafe,
+  validateAction, validateExpiryMinutes, sanitizeReason, assertSafe, validateRemoveRule,
 };

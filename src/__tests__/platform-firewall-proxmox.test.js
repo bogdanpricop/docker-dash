@@ -55,7 +55,7 @@ describe('validateProxmoxRule', () => {
 
   test('sanitizes the comment', () => {
     const r = pw.validateProxmoxRule({ type: 'in', action: 'ACCEPT', dport: '22', comment: 'note; rm -rf /' });
-    expect(r.comment).toBe('note rm -rf /'); // dangerous chars stripped by sanitizeReason
+    expect(r.comment).toBe('note rm -rf'); // dangerous chars stripped by sanitizeReason ('/' too, audit C4)
   });
 
   test('rejects a bad action', () => {

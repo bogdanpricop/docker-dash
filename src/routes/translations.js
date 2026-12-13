@@ -12,6 +12,11 @@ const log = require('../utils/logger')('translations');
 
 const router = Router();
 
+// Security (2026-12 audit C2): language codes reach the filesystem layer, so
+// every route that accepts one validates it. The service enforces the same
+// rule independently.
+const LANG_RE = /^[a-z]{2,5}(-[A-Z]{2})?$/;
+
 // ─── Providers ─────────────────────────────────────────
 
 router.get('/providers', requireAuth, requireRole('admin'), (req, res) => {
@@ -110,8 +115,10 @@ router.get('/missing', requireAuth, requireRole('admin', 'operator'), (req, res)
   try {
     const lang = req.query.language;
     if (!lang) return res.status(400).json({ error: 'language query param required' });
+    if (!LANG_RE.test(lang)) return res.status(400).json({ error: 'Invalid language code' });
     res.json({ language: lang, missing: translations.listMissingKeys(lang) });
   } catch (err) {
+    if (err.code === 'INVALID_LANG') return res.status(400).json({ error: 'Invalid language code' });
     log.error('missing', err);
     res.status(500).json({ error: err.message || 'Internal server error' });
   }
@@ -125,6 +132,7 @@ router.post('/batch', requireAuth, requireRole('admin'), writeable, async (req, 
     if (!provider || !language || !Array.isArray(keys) || keys.length === 0) {
       return res.status(400).json({ error: 'provider, language, keys[] required' });
     }
+    if (!LANG_RE.test(language)) return res.status(400).json({ error: 'Invalid language code' });
     if (keys.length > 50) return res.status(400).json({ error: 'Maximum 50 keys per batch' });
 
     // Resolve source texts from missing-keys (to ensure keys are actually missing)
@@ -221,7 +229,7 @@ router.patch('/:id', requireAuth, requireRole('admin'), writeable, async (req, r
 router.get('/overrides/:language', requireAuth, (req, res) => {
   try {
     const lang = req.params.language;
-    if (!/^[a-z]{2,5}(-[A-Z]{2})?$/.test(lang)) return res.status(400).json({ error: 'Invalid language code' });
+    if (!LANG_RE.test(lang)) return res.status(400).json({ error: 'Invalid language code' });
     res.json({ language: lang, overrides: translations.getRuntimeOverrides(lang) });
   } catch (err) {
     log.error('runtime overrides', err);
@@ -235,8 +243,10 @@ router.get('/export', requireAuth, requireRole('admin'), async (req, res) => {
   try {
     const lang = req.query.language;
     if (!lang) return res.status(400).json({ error: 'language query param required' });
+    if (!LANG_RE.test(lang)) return res.status(400).json({ error: 'Invalid language code' });
     const content = translations.exportLocale(lang);
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    // lang matched LANG_RE above, so it is header-safe by construction.
     res.setHeader('Content-Disposition', `attachment; filename="${lang}.js"`);
     res.send(content);
   } catch (err) {
@@ -249,6 +259,7 @@ router.post('/mark-exported', requireAuth, requireRole('admin'), writeable, asyn
   try {
     const { language } = req.body || {};
     if (!language) return res.status(400).json({ error: 'language required' });
+    if (!LANG_RE.test(language)) return res.status(400).json({ error: 'Invalid language code' });
     translations.markExported(language);
     await auditService.log({
       userId: req.user?.id, username: req.user?.username, ip: getClientIp(req),

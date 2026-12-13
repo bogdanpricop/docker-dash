@@ -959,6 +959,14 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
       return res.status(400).json({ error: 'Stack name must contain only letters, numbers, dashes, underscores' });
     }
 
+    const isAdmin = req.user.role === 'admin';
+
+    // Security (2026-12 audit C3): a custom compose body is arbitrary container
+    // config (image, cmd, binds). Operators may deploy the curated template
+    // as-is; only admins may deploy modified YAML.
+    if (req.body.compose && !isAdmin) {
+      return res.status(403).json({ error: 'Only admins can deploy a modified compose. Operators can deploy the template as published.' });
+    }
     const compose = (req.body.compose && typeof req.body.compose === 'string') ? req.body.compose : t.compose;
 
     // Parse compose YAML to extract services
@@ -1023,15 +1031,29 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
       const containerName = svc.containerName
         || (services.length === 1 ? stackName : `${stackName}-${svc.name}`);
 
-      // Remove existing container with same name (if any)
+      // Remove existing container with same name (if any).
+      // Security (2026-12 audit C3): only replace a container that already
+      // belongs to THIS stack. Without the label check, any user able to
+      // deploy a template could force-remove an arbitrary container just by
+      // naming it in container_name.
       try {
         const existing = docker.getContainer(containerName);
         const info = await existing.inspect();
         if (info) {
+          const owner = info.Config?.Labels?.['com.docker.compose.project'] || null;
+          if (owner !== stackName) {
+            return res.status(409).json({
+              error: `Container name "${containerName}" is already used by ${owner ? `stack "${owner}"` : 'an unmanaged container'}. Choose another name.`,
+              service: svc.name, containerName,
+            });
+          }
           try { await existing.stop(); } catch { /* may already be stopped */ }
           await existing.remove({ force: true });
         }
-      } catch { /* container doesn't exist — good */ }
+      } catch (e) {
+        if (e.statusCode && e.statusCode !== 404) throw e;
+        /* container doesn't exist — good */
+      }
 
       // Pull image — v8.7.28 shared 10-min timeout via utils/docker-pull
       try {
@@ -1081,9 +1103,21 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
         createOpts.HostConfig.PortBindings[cPort] = [binding];
       }
 
-      // Volumes (short-form "name:/path" or "./host:/path[:ro]")
+      // Volumes (short-form "name:/path" or "./host:/path[:ro]").
+      // Security (2026-12 audit C3): a host-path bind (/, ./, ~) mounts the
+      // host filesystem — including /var/run/docker.sock — into an arbitrary
+      // image, which is root on the host. Named volumes are always allowed;
+      // host-path binds require admin.
+      const NAMED_VOLUME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
       for (const v of (svc.volumes || [])) {
         if (typeof v === 'string' && v.includes(':')) {
+          const source = v.slice(0, v.indexOf(':'));
+          if (!NAMED_VOLUME_RE.test(source) && !isAdmin) {
+            return res.status(403).json({
+              error: `Volume "${v}" is a host-path bind mount; only admins can deploy templates with host binds.`,
+              service: svc.name,
+            });
+          }
           createOpts.HostConfig.Binds.push(v);
         }
       }

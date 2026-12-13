@@ -5,6 +5,12 @@
 // traffic on nft-backed Docker still lives in iptables-nft tables, so the service
 // refuses docker/container scope here (like ufw). Rules carry an `APPFW uuid=…`
 // comment; removal finds the rule's handle by that comment and deletes it.
+//
+// Security (2026-12 audit C4): removal used to interpolate the comment tag into
+// an awk regex executed via `sh -c`, which allowed awk code injection as root.
+// It is now a two-phase execFile-only flow: list the chain with handles
+// (buildRemoveLookup), parse the handle in Node (parseRemoveHandle), then
+// delete strictly by handle (buildRemoveByHandle). No shell is ever involved.
 
 const NAME = 'nftables';
 const net = require('net');
@@ -36,19 +42,35 @@ function buildApply(spec, ctx) {
   };
 }
 
-// nft deletes by handle, not by spec. Find the handle whose rule carries our
-// comment (POSIX awk — no grep -P dependency) and delete it. Runs via `sh -c`
-// (SSH channel POSIX-quotes it; the agent execFile's sh -c directly).
-function buildRemove(rule) {
-  const tag = rule.comment_tag || `APPFW uuid=${rule.rule_uuid}`;
-  const safeTag = String(tag).replace(/'/g, ''); // tag is app-generated; strip quotes defensively
-  const script = `h=$(nft -a list chain inet filter ${CHAIN} 2>/dev/null | awk '/${safeTag}/{for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}' | head -1); ` +
-    `if [ -n "$h" ]; then nft delete rule inet filter ${CHAIN} handle "$h"; else echo "rule not found"; fi`;
-  return { commands: [{ bin: 'sh', argv: ['-c', script] }] };
+// nft deletes by handle, not by spec. Phase 1: list the chain with handles.
+function buildRemoveLookup() {
+  return { bin: 'nft', argv: ['-a', 'list', 'chain', 'inet', 'filter', CHAIN] };
+}
+
+// Phase 2 (pure, runs in Node): find the handle of the rule whose comment is
+// exactly our tag. Returns null when the rule is not present.
+function parseRemoveHandle(raw, tag) {
+  if (typeof raw !== 'string' || !tag) return null;
+  for (const line of raw.split('\n')) {
+    if (!line.includes(`comment "${tag}"`)) continue;
+    const m = line.match(/# handle (\d+)\s*$/);
+    if (m) return parseInt(m[1], 10);
+  }
+  return null;
+}
+
+// Phase 3: delete strictly by numeric handle.
+function buildRemoveByHandle(handle) {
+  if (!Number.isInteger(handle) || handle <= 0) throw new Error('Invalid nftables rule handle');
+  return { commands: [{ bin: 'nft', argv: ['delete', 'rule', 'inet', 'filter', CHAIN, 'handle', String(handle)] }] };
 }
 
 function buildSnapshot() { return { bin: 'nft', argv: ['list', 'ruleset'] }; }
 function buildList() { return { bin: 'nft', argv: ['-a', 'list', 'chain', 'inet', 'filter', CHAIN] }; }
 function buildDetect() { return { bin: 'nft', argv: ['list', 'ruleset'] }; }
 
-module.exports = { name: NAME, buildApply, buildRemove, buildSnapshot, buildList, buildDetect, _internals: { _match, commentTag } };
+module.exports = {
+  name: NAME, buildApply, buildSnapshot, buildList, buildDetect,
+  removeNeedsHandle: true, buildRemoveLookup, parseRemoveHandle, buildRemoveByHandle,
+  _internals: { _match, commentTag },
+};

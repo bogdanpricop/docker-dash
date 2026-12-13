@@ -66,6 +66,18 @@ router.post('/plan', requireAuth, requireRole('admin'), async (req, res) => {
 
     const planObj = await remediate.plan({ containers, findings });
 
+    // Security (2026-12 audit C1): persist the generated plan server-side and
+    // hand the client only its id. /apply refuses inline plans, so the steps
+    // that end up executing are always the ones this server generated.
+    const crypto = require('crypto');
+    planObj.planId = crypto.randomUUID();
+    const db = getDb();
+    db.prepare(`DELETE FROM remediation_plans WHERE expires_at < datetime('now')`).run();
+    db.prepare(`
+      INSERT INTO remediation_plans (id, plan_json, created_by, expires_at)
+      VALUES (?, ?, ?, datetime('now', '+60 minutes'))
+    `).run(planObj.planId, JSON.stringify(planObj), req.user.id);
+
     auditService.log({
       userId: req.user.id, username: req.user.username,
       action: 'remediate_plan', targetType: scope.type, targetId: String(scope.id || scope.name),
@@ -91,14 +103,28 @@ router.post('/plan', requireAuth, requireRole('admin'), async (req, res) => {
 // POST /apply — create a job from a plan and execute async
 router.post('/apply', requireAuth, requireRole('admin'), writeable, async (req, res) => {
   try {
-    const { plan, mode, scope, scheduledAt } = req.body || {};
-    if (!plan || !Array.isArray(plan.steps)) return res.status(400).json({ error: 'plan with steps array required' });
+    const { planId, mode, scope, scheduledAt } = req.body || {};
+    // Security (2026-12 audit C1): only server-generated plans may run. An
+    // inline plan object in the body is rejected — it would allow arbitrary
+    // command execution via step.liveUpdate and arbitrary file writes via
+    // step.composeFile.
+    if (!planId || typeof planId !== 'string') {
+      return res.status(400).json({ error: 'planId required — build the plan via POST /api/remediate/plan first' });
+    }
     if (!['apply-local', 'pr', 'artifact'].includes(mode)) {
       return res.status(400).json({ error: `Invalid mode: ${mode}` });
     }
     if (!scope || !scope.type || (!scope.id && !scope.name)) {
       return res.status(400).json({ error: 'scope required' });
     }
+
+    const planRow = getDb().prepare(
+      `SELECT plan_json FROM remediation_plans WHERE id = ? AND expires_at >= datetime('now')`
+    ).get(planId);
+    if (!planRow) {
+      return res.status(410).json({ error: 'Plan not found or expired (plans are valid for 60 minutes) — rebuild it via POST /api/remediate/plan' });
+    }
+    const plan = JSON.parse(planRow.plan_json);
 
     let job;
     try {

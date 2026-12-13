@@ -233,6 +233,18 @@ async function _hostRemove(host, row) {
   }
   const be = backends.get(row.backend);
   if (!be) throw new Error(`Unknown backend "${row.backend}"`);
+  // Security (2026-12 audit C4): nftables removal is a two-phase handle flow
+  // (list → parse in Node → delete by handle) instead of an awk script under
+  // `sh -c`, so the comment tag never reaches a shell or awk context.
+  if (be.removeNeedsHandle) {
+    const raw = await runner.runRead(host, be.buildRemoveLookup(), { timeoutMs: 20000 });
+    const tag = row.comment_tag || `APPFW uuid=${row.rule_uuid}`;
+    const handle = be.parseRemoveHandle(raw, tag);
+    if (handle === null) return; // already gone — treat as removed
+    const res = await runner.runCommands(host, be.buildRemoveByHandle(handle).commands, { timeoutMs: 20000 });
+    if (res.exitCode !== 0) throw new Error(res.stderr || `remove failed (exit ${res.exitCode})`);
+    return;
+  }
   const res = await runner.runCommands(host, be.buildRemove(row).commands, { timeoutMs: 20000 });
   if (res.exitCode !== 0) throw new Error(res.stderr || `remove failed (exit ${res.exitCode})`);
 }

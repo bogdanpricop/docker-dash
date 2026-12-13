@@ -371,7 +371,7 @@ const RemediateWizard = {
             scheduledIso = d.toISOString();
           }
           const res = await Api.remediateApply({
-            plan: state.plan,
+            planId: state.plan.planId,
             mode: state.mode,
             scope: state.scope,
             scheduledAt: scheduledIso,

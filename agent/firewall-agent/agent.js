@@ -23,7 +23,7 @@ const http = require('http');
 const fs = require('fs');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
-const { assertSafe } = require('./lib/validate');
+const { assertSafe, validateRemoveRule } = require('./lib/validate');
 const backends = require('./lib/backends');
 
 const TOKEN = process.env.FW_AGENT_TOKEN || '';
@@ -113,9 +113,26 @@ const handler = (req, res) => {
         return send(res, 200, { ok: true, backend: be, built: { chain: built.chain, comment_tag: built.comment_tag, rule_expression: built.rule_expression } });
       }
       if (path === '/remove') {
-        const rule = payload.rule || {};
-        const be = backends.get(rule.backend) || backends.get(await detect());
+        // Security (2026-12 audit C4): validate the payload like /apply does,
+        // and ignore the client-supplied backend — the detected backend is the
+        // one /apply used, and honoring rule.backend let a token holder route
+        // arbitrary fields into another builder.
+        const rule = validateRemoveRule(payload.rule);
+        const be = backends.get(await detect());
         if (!be) return send(res, 200, { ok: false, error: 'no backend' });
+        if (be.removeNeedsHandle) {
+          // nftables: list with handles, resolve the handle in JS, delete by
+          // handle. execFile-only — no shell, no awk.
+          const lookup = be.buildRemoveLookup();
+          const lr = await run(lookup.bin, lookup.argv);
+          if (lr.exitCode !== 0) return send(res, 200, { ok: false, error: lr.stderr || `exit ${lr.exitCode}` });
+          const tag = rule.comment_tag || `APPFW uuid=${rule.rule_uuid}`;
+          const handle = be.parseRemoveHandle(lr.stdout, tag);
+          if (handle === null) return send(res, 200, { ok: true, note: 'rule not found' });
+          const rr = await runCommands(be.buildRemoveByHandle(handle).commands);
+          if (rr.exitCode !== 0) return send(res, 200, { ok: false, error: rr.stderr || `exit ${rr.exitCode}` });
+          return send(res, 200, { ok: true });
+        }
         const built = be.buildRemove(rule);
         const rr = await runCommands(built.commands);
         if (rr.exitCode !== 0) return send(res, 200, { ok: false, error: rr.stderr || `exit ${rr.exitCode}` });
