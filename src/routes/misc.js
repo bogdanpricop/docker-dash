@@ -26,6 +26,20 @@ const router = Router();
 // Version — read from src/version.js (mounted volume, updated without image rebuild)
 const _pkgVersion = require('../version');
 
+// Security (2026-12 audit H2/H3): the read routes below take hostId straight
+// from the query string, so each one checks host visibility itself, and
+// audit_log data stays admin-only on every route that touches it.
+function _isAdmin(req) {
+  return req.user?.role === 'admin' || (Array.isArray(req.user?.roles) && req.user.roles.includes('admin'));
+}
+function _canViewHost(req, hostId) {
+  if (_isAdmin(req)) return true;
+  return hostPermissions.filterVisibleHosts(req.user.id, false, [hostId || 0]).length > 0;
+}
+function _visibleHostIds(req, hostIds) {
+  return hostPermissions.filterVisibleHosts(req.user.id, _isAdmin(req), hostIds);
+}
+
 // ─── Health ─────────────────────────────────────────────────
 
 router.get('/health', require('./health'));
@@ -291,10 +305,16 @@ router.get('/search', requireAuth, async (req, res) => {
     // dockerService imported at top
     const hostId = req.query.hostId ? parseInt(req.query.hostId) : 0;
     const results = [];
+    // Security (2026-12 audit H3): an arbitrary ?hostId must not enumerate a
+    // host the caller cannot view; containers are additionally stack-filtered.
+    const hostVisible = _canViewHost(req, hostId);
 
     // Search containers
     try {
-      const containers = await dockerService.listContainers(hostId);
+      if (!hostVisible) throw new Error('host not visible');
+      const containers = permissions.filterContainers(
+        await dockerService.listContainers(hostId), req.user.id, req.user.role
+      );
       for (const c of containers) {
         if (c.name?.toLowerCase().includes(query) || c.image?.toLowerCase().includes(query)) {
           results.push({
@@ -308,6 +328,7 @@ router.get('/search', requireAuth, async (req, res) => {
 
     // Search images
     try {
+      if (!hostVisible) throw new Error('host not visible');
       const images = await dockerService.listImages(hostId);
       for (const img of images) {
         const tags = img.RepoTags || img.repoTags || [];
@@ -326,6 +347,7 @@ router.get('/search', requireAuth, async (req, res) => {
 
     // Search volumes
     try {
+      if (!hostVisible) throw new Error('host not visible');
       const docker = dockerService.getDocker(hostId);
       const volData = await docker.listVolumes();
       for (const vol of (volData.Volumes || [])) {
@@ -341,6 +363,7 @@ router.get('/search', requireAuth, async (req, res) => {
 
     // Search networks
     try {
+      if (!hostVisible) throw new Error('host not visible');
       const docker = dockerService.getDocker(hostId);
       const networks = await docker.listNetworks();
       for (const net of networks) {
@@ -375,8 +398,9 @@ router.get('/search', requireAuth, async (req, res) => {
       }
     } catch (err) { /* search section failed, skip */ }
 
-    // Search Git stacks
+    // Search Git stacks — repo URLs are for the roles that manage them.
     try {
+      if (!['admin', 'operator'].includes(req.user.role)) throw new Error('not permitted');
       const db = getDb();
       const stacks = db.prepare(
         "SELECT id, stack_name, repo_url, branch, status FROM git_stacks WHERE stack_name LIKE ? OR repo_url LIKE ? LIMIT 10"
@@ -414,8 +438,9 @@ router.get('/search', requireAuth, async (req, res) => {
       }
     } catch (err) { /* search section failed, skip */ }
 
-    // Search audit log
+    // Search audit log — admin-only, like every dedicated audit route (H2).
     try {
+      if (!_isAdmin(req)) throw new Error('not permitted');
       const db = getDb();
       const audits = db.prepare(
         "SELECT id, username, action, target_id, created_at FROM audit_log WHERE action LIKE ? OR target_id LIKE ? OR username LIKE ? ORDER BY created_at DESC LIMIT 5"
@@ -444,6 +469,7 @@ router.get('/search', requireAuth, async (req, res) => {
 router.get('/cluster-health', requireAuth, async (req, res) => {
   try {
     const hostId = req.query.hostId ? parseInt(req.query.hostId) : 0;
+    if (!_canViewHost(req, hostId)) return res.status(403).json({ error: 'No access to this host' });
     const containers = await dockerService.listContainers(hostId).catch(() => []);
     const overview = statsService.getOverview(hostId);
 
@@ -503,6 +529,7 @@ router.get('/overview', requireAuth, async (req, res) => {
   try {
     const db = getDb();
     const hostId = req.query.hostId ? parseInt(req.query.hostId) : 0;
+    if (!_canViewHost(req, hostId)) return res.status(403).json({ error: 'No access to this host' });
 
     let containers = [];
     try { containers = await dockerService.listContainers(hostId); } catch (err) { /* host may be unreachable */ }
@@ -510,12 +537,14 @@ router.get('/overview', requireAuth, async (req, res) => {
 
     const overview = statsService.getOverview(hostId);
 
+    // Global operations counters stay with the roles that operate them (H3).
+    const canSeeOps = _isAdmin(req) || req.user.role === 'operator';
     let gitStacks = 0, activeAlerts = 0, channels = 0, workflows = 0, recentDeploys = 0;
-    try { gitStacks = db.prepare('SELECT COUNT(*) AS cnt FROM git_stacks').get()?.cnt || 0; } catch (err) { /* table may not exist */ }
+    try { if (canSeeOps) gitStacks = db.prepare('SELECT COUNT(*) AS cnt FROM git_stacks').get()?.cnt || 0; } catch (err) { /* table may not exist */ }
     try { activeAlerts = db.prepare("SELECT COUNT(*) AS cnt FROM alert_events WHERE resolved_at IS NULL").get()?.cnt || 0; } catch (err) { /* table may not exist */ }
-    try { channels = db.prepare('SELECT COUNT(*) AS cnt FROM notification_channels WHERE is_active = 1').get()?.cnt || 0; } catch (err) { /* table may not exist */ }
-    try { workflows = db.prepare('SELECT COUNT(*) AS cnt FROM workflow_rules WHERE is_active = 1').get()?.cnt || 0; } catch (err) { /* table may not exist */ }
-    try { recentDeploys = db.prepare("SELECT COUNT(*) AS cnt FROM git_deployments WHERE started_at > datetime('now', '-1 day')").get()?.cnt || 0; } catch (err) { /* table may not exist */ }
+    try { if (canSeeOps) channels = db.prepare('SELECT COUNT(*) AS cnt FROM notification_channels WHERE is_active = 1').get()?.cnt || 0; } catch (err) { /* table may not exist */ }
+    try { if (canSeeOps) workflows = db.prepare('SELECT COUNT(*) AS cnt FROM workflow_rules WHERE is_active = 1').get()?.cnt || 0; } catch (err) { /* table may not exist */ }
+    try { if (canSeeOps) recentDeploys = db.prepare("SELECT COUNT(*) AS cnt FROM git_deployments WHERE started_at > datetime('now', '-1 day')").get()?.cnt || 0; } catch (err) { /* table may not exist */ }
 
     const mem = process.memoryUsage();
 
@@ -669,23 +698,30 @@ router.get('/dependencies', requireAuth, async (req, res) => {
   try {
     // dockerService imported at top
     const hostId = req.query.hostId ? parseInt(req.query.hostId) : 0;
+    // Security (2026-12 audit H3): this is a raw listContainers over an
+    // arbitrary ?hostId — require host view access and apply stack filtering.
+    if (!_canViewHost(req, hostId)) return res.status(403).json({ error: 'No access to this host' });
     const docker = dockerService.getDocker(hostId);
 
-    const containers = await docker.listContainers({ all: true });
+    const containers = permissions.filterContainers(
+      await docker.listContainers({ all: true }), req.user.id, req.user.role
+    );
     const networks = await docker.listNetworks();
 
     const nodes = [];
     const edges = [];
     const networkMap = {};
 
-    // Build network membership map
+    // Build network membership map — restricted to containers the caller may
+    // view, so edges never leak names/IPs of filtered-out containers (H3).
+    const allowedIds = new Set(containers.map(c => c.Id.substring(0, 12)));
     for (const net of networks) {
       if (['bridge', 'host', 'none'].includes(net.Name)) continue;
       const members = Object.entries(net.Containers || {}).map(([id, info]) => ({
         id: id.substring(0, 12),
         name: info.Name,
         ipv4: info.IPv4Address?.split('/')[0],
-      }));
+      })).filter(m => allowedIds.has(m.id));
       networkMap[net.Name] = members;
     }
 
@@ -1154,9 +1190,13 @@ router.get('/docker-versions', requireAuth, async (req, res) => {
   try {
     const db = getDb();
     const dbHosts = db.prepare('SELECT * FROM docker_hosts WHERE is_active = 1').all();
-    const hostList = dbHosts.length > 0
+    let hostList = dbHosts.length > 0
       ? dbHosts.map(h => ({ id: h.id, name: h.name }))
       : [{ id: 0, name: 'Local' }];
+    // Security (2026-12 audit H3): only report versions for hosts the caller
+    // can view.
+    const visible = new Set(_visibleHostIds(req, hostList.map(h => h.id)));
+    hostList = hostList.filter(h => visible.has(h.id));
 
     const results = await Promise.allSettled(hostList.map(async (host) => {
       const docker = dockerService.getDocker(host.id);
@@ -1501,8 +1541,11 @@ router.get('/timeline', requireAuth, async (req, res) => {
     const hours = parseInt(req.query.hours) || 24;
     const events = [];
 
-    // Audit log events (deployments, container actions, user actions)
+    // Audit log events (deployments, container actions, user actions).
+    // Security (2026-12 audit H2): the audit trail is admin-only, like every
+    // dedicated audit route.
     try {
+      if (!_isAdmin(req)) throw new Error('not permitted');
       const audits = db.prepare(`
         SELECT id, action, target_type, target_id, username, details, created_at
         FROM audit_log
@@ -1524,12 +1567,22 @@ router.get('/timeline', requireAuth, async (req, res) => {
       });
     } catch { /* table may not exist */ }
 
+    // Security (2026-12 audit H3): non-admins see alert/docker events only for
+    // hosts they can view. IDs are integers from the DB, never user input.
+    let hostFilter = '';
+    if (!_isAdmin(req)) {
+      let activeIds = [];
+      try { activeIds = db.prepare('SELECT id FROM docker_hosts WHERE is_active = 1').all().map(r => r.id); } catch { /* table may not exist */ }
+      const vis = _visibleHostIds(req, [0, ...activeIds]).map(Number).filter(Number.isInteger);
+      hostFilter = ` AND host_id IN (${vis.length ? vis.join(',') : '-1'})`;
+    }
+
     // Alert events
     try {
       const alerts = db.prepare(`
         SELECT id, rule_name, container_name, severity, message, triggered_at, resolved_at
         FROM alert_events
-        WHERE triggered_at > datetime('now', '-${hours} hours')
+        WHERE triggered_at > datetime('now', '-${hours} hours')${hostFilter}
         ORDER BY triggered_at DESC LIMIT 100
       `).all();
       alerts.forEach(a => events.push({
@@ -1545,7 +1598,7 @@ router.get('/timeline', requireAuth, async (req, res) => {
       const dkEvents = db.prepare(`
         SELECT id, event_type, actor_name, event_action, event_time
         FROM docker_events
-        WHERE event_time > datetime('now', '-${hours} hours')
+        WHERE event_time > datetime('now', '-${hours} hours')${hostFilter}
         ORDER BY event_time DESC LIMIT 200
       `).all();
       dkEvents.forEach(e => events.push({
@@ -1571,9 +1624,12 @@ router.get('/recommendations/balancing', requireAuth, async (req, res) => {
   try {
     const db = getDb();
     const dbHosts = db.prepare('SELECT * FROM docker_hosts WHERE is_active = 1').all();
-    const hostList = dbHosts.length > 0
+    let hostList = dbHosts.length > 0
       ? dbHosts.map(h => ({ id: h.id, name: h.name }))
       : [{ id: 0, name: 'Local' }];
+    // Security (2026-12 audit H3): balance only across hosts the caller can view.
+    const visibleBalancing = new Set(_visibleHostIds(req, hostList.map(h => h.id)));
+    hostList = hostList.filter(h => visibleBalancing.has(h.id));
 
     if (hostList.length < 2) {
       return res.json({ recommendations: [], message: 'Balancing requires at least 2 hosts.' });

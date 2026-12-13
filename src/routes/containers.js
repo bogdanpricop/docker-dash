@@ -287,11 +287,37 @@ router.put('/:name/meta', requireAuth, requireRole('admin', 'operator'), writeab
   res.json({ ok: true });
 }));
 
+// Security (2026-12 audit H1): inspect/export used to return Config.Env (and
+// secret-shaped labels) verbatim. Non-admins now get the same redaction the
+// compose/run exports already applied, and the Docker Dash container itself
+// (isSelf) is redacted for everyone — its env holds ENCRYPTION_KEY, APP_SECRET
+// and the bootstrap admin password.
+function redactInspectSecrets(data, req) {
+  const isAdmin = req.user?.role === 'admin';
+  if (isAdmin && !data.isSelf) return data;
+  let redacted = false;
+  if (Array.isArray(data.env)) {
+    data.env = data.env.map((pair) => {
+      const r = cliTransparency.redactEnvPair(pair);
+      if (r.redacted) redacted = true;
+      return r.text;
+    });
+  }
+  if (data.labels && typeof data.labels === 'object') {
+    for (const [k, v] of Object.entries(data.labels)) {
+      const r = cliTransparency.redactEnvPair(`${k}=${v}`);
+      if (r.redacted) { data.labels[k] = '<redacted>'; redacted = true; }
+    }
+  }
+  if (redacted) data.secretsRedacted = true;
+  return data;
+}
+
 // Inspect container
 router.get('/:id/inspect', requireAuth, requireContainerAccess('view'), async (req, res) => {
   try {
     const data = await dockerService.inspectContainer(req.params.id, req.resolvedHostId ?? req.hostId);
-    res.json(data);
+    res.json(redactInspectSecrets(data, req));
   } catch (err) {
     res.status(err.statusCode === 404 ? 404 : 500).json({ error: err.message });
   }
@@ -1042,7 +1068,9 @@ router.get('/:id/export', requireAuth, requireContainerAccess('view'), asyncHand
       const cmd = generateRunCommand(data);
       res.type('text/plain').send(cmd);
   } else {
-    res.json(data);
+    // Security (2026-12 audit H1): the JSON export gets the same secret
+    // redaction as the compose/run formats.
+    res.json(redactInspectSecrets(data, req));
   }
 }));
 

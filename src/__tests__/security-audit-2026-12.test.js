@@ -41,6 +41,44 @@ describe('C4 — firewall remove payload validation', () => {
   });
 });
 
+describe('H4 — WebSocket channel subscribe/broadcast authorization', () => {
+  const wsServer = require('../ws');
+  const viewer = { user: { id: 7, role: 'viewer' } };
+  const operator = { user: { id: 8, role: 'operator' } };
+  const admin = { user: { id: 9, role: 'admin' } };
+
+  test('viewers cannot subscribe to job/provider channels', () => {
+    for (const ch of ['acme:job:12', 'remediate:job:3', 'procedure:run:5', 'provider:operations', 'provider:operation:44', 'anything:else']) {
+      expect(wsServer._canSubscribe(viewer, ch)).toBe(false);
+    }
+  });
+  test('operators get job channels but not provider firehose', () => {
+    expect(wsServer._canSubscribe(operator, 'remediate:job:3')).toBe(true);
+    expect(wsServer._canSubscribe(operator, 'acme:job:12')).toBe(true);
+    expect(wsServer._canSubscribe(operator, 'provider:operations')).toBe(false);
+  });
+  test('stats/logs channels stay subscribable (delivery is host-checked)', () => {
+    expect(wsServer._canSubscribe(viewer, 'stats:abc123')).toBe(true);
+    expect(wsServer._canSubscribe(viewer, 'logs:abc123')).toBe(true);
+  });
+  test('admin subscribes to anything; garbage channels are rejected', () => {
+    expect(wsServer._canSubscribe(admin, 'provider:operations')).toBe(true);
+    expect(wsServer._canSubscribe(viewer, '')).toBe(false);
+    expect(wsServer._canSubscribe(viewer, 'x'.repeat(300))).toBe(false);
+    expect(wsServer._canSubscribe(viewer, 42)).toBe(false);
+  });
+  test('privileged broadcast types are role-gated at delivery too', () => {
+    expect(wsServer._canReceiveBroadcast(viewer, 'remediate:job:update', {})).toBe(false);
+    expect(wsServer._canReceiveBroadcast(viewer, 'provider:operation:update', {})).toBe(false);
+    expect(wsServer._canReceiveBroadcast(viewer, 'git_stack_deployed', {})).toBe(false);
+    expect(wsServer._canReceiveBroadcast(operator, 'remediate:job:update', {})).toBe(true);
+    expect(wsServer._canReceiveBroadcast(operator, 'provider:operation:update', {})).toBe(false);
+    expect(wsServer._canReceiveBroadcast(admin, 'provider:operation:update', {})).toBe(true);
+    // non-host, non-privileged types keep flowing (e.g. alert, matching HTTP)
+    expect(wsServer._canReceiveBroadcast(viewer, 'alert', {})).toBe(true);
+  });
+});
+
 describe('C2 — translations language validation at the service boundary', () => {
   const bad = ['../../../tmp/evil', '..%2Fetc', 'en.js', 'EN', 'ro"; x', 'a'.repeat(40)];
   test('listMissingKeys refuses traversal-shaped codes before touching anything', () => {

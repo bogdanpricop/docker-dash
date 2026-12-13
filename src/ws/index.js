@@ -12,7 +12,37 @@ const cluster = require('../services/cluster');
 const terminalAccess = require('../services/terminal-access');
 const { sha256 } = require('../utils/crypto');
 const { parseHostId, isDockerCompatible } = require('../utils/host-id');
+const proxyaddr = require('proxy-addr');
+
+// Security (2026-12 audit M7): secure-transport detection must not trust the
+// client-supplied Origin header. TLS is proven by the socket itself, or by
+// X-Forwarded-Proto when (and only when) the direct peer is a proxy listed in
+// TRUST_PROXY — the same trust model as the HTTP stack.
+const _proxyTrustValue = require('../utils/proxy-trust')(process.env.TRUST_PROXY);
+const _trustedProxy = _proxyTrustValue === false
+  ? () => false
+  : proxyaddr.compile(typeof _proxyTrustValue === 'string' && _proxyTrustValue.includes(',')
+    ? _proxyTrustValue.split(',').map(s => s.trim()).filter(Boolean)
+    : _proxyTrustValue);
+function _isSecureTransport(req) {
+  if (req.socket?.encrypted) return true;
+  let viaTrusted = false;
+  try { viaTrusted = _trustedProxy(req.socket?.remoteAddress || '', 0); } catch { viaTrusted = false; }
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return viaTrusted && proto === 'https';
+}
 const HOST_BROADCASTS = new Set(['event', 'stats:overview', 'stats:update', 'sandbox:expired']);
+
+// Security (2026-12 audit H4): WS delivery mirrors the HTTP authorization of
+// the data each event type carries. provider operations are a cross-host
+// firehose (HTTP filters per-operation, WS cannot) → admin only; job outputs
+// match their admin/operator HTTP routes; git deploy events match the git
+// routes' roles.
+const TYPE_MIN_ROLE = [
+  { re: /^provider:operation/, roles: ['admin'] },
+  { re: /^(acme:job|remediate:job|procedure:run)/, roles: ['admin', 'operator'] },
+  { re: /^(git:|git_stack_)/, roles: ['admin', 'operator'] },
+];
 
 class WsServer {
   constructor() {
@@ -83,7 +113,10 @@ class WsServer {
     // WebSocket gateways. `new WebSocketServer({ server, path })` aborts every
     // non-matching upgrade with HTTP 400 instead of allowing another upgrade
     // listener to handle it.
-    this.wss = new WebSocketServer({ noServer: true, verifyClient });
+    // Security (2026-12 audit L2): bound inbound frames — the ws default is
+    // 100 MiB per message. Control messages here are tiny JSON; terminal input
+    // is line-sized. Compression off like the other gateways.
+    this.wss = new WebSocketServer({ noServer: true, verifyClient, maxPayload: 256 * 1024, perMessageDeflate: false });
     this._upgradeHandler = (req, socket, head) => {
       let pathname;
       try { pathname = new URL(req.url, 'http://localhost').pathname; }
@@ -143,12 +176,11 @@ class WsServer {
 
       // v8.7.18 — capture connection IP so exec/audit events can attribute correctly.
       const ip = req.socket?.remoteAddress || 'unknown';
-      const origin = req.headers.origin || '';
       const client = {
         user, ip, sessionHash: sha256(token), subscriptions: new Set(), logStreams: new Map(),
-        // The Origin was checked against Host during the upgrade. It also
-        // reflects the browser-facing scheme when TLS terminates at a proxy.
-        secureTransport: Boolean(req.socket?.encrypted || origin.startsWith('https://')),
+        // Security (2026-12 audit M7): socket TLS, or X-Forwarded-Proto from a
+        // TRUST_PROXY-listed peer — never the client-controlled Origin header.
+        secureTransport: _isSecureTransport(req),
         isAlive: true, msgCount: 0, msgResetTime: Date.now(),
       };
       this.clients.set(ws, client);
@@ -402,6 +434,12 @@ class WsServer {
 
     switch (msg.type) {
       case 'subscribe':
+        // Security (2026-12 audit H4): channels are authorized at subscribe
+        // time; unknown channels are denied for non-admins.
+        if (!this._canSubscribe(client, msg.channel) || client.subscriptions.size >= 500) {
+          ws.send(JSON.stringify({ type: 'subscribe:denied', channel: String(msg.channel ?? '').slice(0, 200) }));
+          break;
+        }
         client.subscriptions.add(msg.channel);
         ws.send(JSON.stringify({ type: 'subscribed', channel: msg.channel }));
         break;
@@ -533,8 +571,27 @@ class WsServer {
     this._localBroadcastAll(type, data);
   }
 
+  _canSubscribe(client, channel) {
+    if (typeof channel !== 'string' || channel.length === 0 || channel.length > 200) return false;
+    const role = client.user?.role;
+    if (role === 'admin') return true;
+    // stats/logs delivery is host-checked (_canReceiveBroadcast) / flow-checked
+    // (logs:subscribe), so viewers may hold the channel itself.
+    if (/^(stats|logs):/.test(channel)) return true;
+    if (/^(acme:job|remediate:job|procedure:run):\d+$/.test(channel)) return role === 'operator';
+    // provider:operations / provider:operation:<id> stay admin-only — see
+    // TYPE_MIN_ROLE. Everything unknown is denied for non-admins.
+    return false;
+  }
+
   _canReceiveBroadcast(client, type, data) {
-    if (!HOST_BROADCASTS.has(type) || client.user.role === 'admin') return true;
+    const role = client.user.role;
+    if (role !== 'admin') {
+      for (const rule of TYPE_MIN_ROLE) {
+        if (rule.re.test(type) && !rule.roles.includes(role)) return false;
+      }
+    }
+    if (!HOST_BROADCASTS.has(type) || role === 'admin') return true;
     const hostId = parseHostId(data?.hostId);
     if (hostId === null) return false;
     try {
