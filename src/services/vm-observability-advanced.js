@@ -59,11 +59,24 @@ function regression(points) {
 
 function privateAddress(address) {
   if (!address) return true;
-  if (address === '::1' || address === '::' || address.startsWith('fe80:') || address.startsWith('fc') || address.startsWith('fd')) return true;
-  if (net.isIPv4(address)) {
-    const [a, b] = address.split('.').map(Number);
+  // Security (2026-12 audit M2): normalize before classifying so
+  // IPv4-mapped IPv6 (::ffff:127.0.0.1), uppercase and expanded IPv6 forms
+  // can't bypass the check; reuse the shared range helpers (adds
+  // 100.64.0.0/10 CGNAT, NAT64, site-local).
+  const normalized = String(address).toLowerCase();
+  const { isPrivateIp, isLinkLocalOrMetadataIp } = require('../utils/http-url');
+  if (isPrivateIp(normalized) || isLinkLocalOrMetadataIp(normalized)) return true;
+  const m = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(normalized);
+  const v4 = m ? m[1] : normalized;
+  if (net.isIPv4(v4)) {
+    const [a, b] = v4.split('.').map(Number);
     return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168) || a >= 224;
+      || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
+  }
+  if (net.isIPv6(normalized)) {
+    return normalized === '::1' || normalized === '::' || normalized.startsWith('fe8') || normalized.startsWith('fe9')
+      || normalized.startsWith('fea') || normalized.startsWith('feb') || normalized.startsWith('fec')
+      || normalized.startsWith('fc') || normalized.startsWith('fd') || normalized.startsWith('64:ff9b');
   }
   return false;
 }

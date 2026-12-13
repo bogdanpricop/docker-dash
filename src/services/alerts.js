@@ -125,13 +125,23 @@ class AlertService {
 
   createRule(data) {
     const db = getDb();
+    // Security (2026-12 audit M9): metric/operator/severity are rendered into
+    // the UI and interpolated into messages — pin them to known values.
+    const METRICS = ['cpu', 'memory', 'cpu_percent', 'memory_percent', 'status_change'];
+    const OPERATORS = ['>', '>=', '<', '<=', '=', '=='];
+    const SEVERITIES = ['info', 'warning', 'critical'];
+    if (!METRICS.includes(data.metric)) throw Object.assign(new Error(`Invalid metric: ${String(data.metric).slice(0, 40)}`), { status: 400 });
+    const operator = data.operator || '>';
+    if (!OPERATORS.includes(operator)) throw Object.assign(new Error('Invalid operator'), { status: 400 });
+    const severity = data.severity || 'warning';
+    if (!SEVERITIES.includes(severity)) throw Object.assign(new Error('Invalid severity'), { status: 400 });
     const r = db.prepare(`
       INSERT INTO alert_rules (name, description, target, metric, operator, threshold,
         duration_seconds, cooldown_seconds, severity, channels, is_active, created_by)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(data.name, data.description, data.target || '*', data.metric, data.operator || '>',
+    `).run(data.name, data.description, data.target || '*', data.metric, operator,
       data.threshold, data.duration_seconds || 0, data.cooldown_seconds || 300,
-      data.severity || 'warning', JSON.stringify(data.channels || ['toast']),
+      severity, JSON.stringify(data.channels || ['toast']),
       data.is_active ? 1 : 0, data.created_by);
     return { id: r.lastInsertRowid };
   }

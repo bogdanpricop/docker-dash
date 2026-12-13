@@ -119,6 +119,22 @@ const Utils = {
     return String(str).replace(/[&<>"']/g, character => entities[character]);
   },
 
+  // Security (2026-12 audit M9): attribute-safe href that only allows internal
+  // routes (#/..., /...) and http(s) URLs; javascript:, data: and friends
+  // collapse to '#'. CSP already blocks javascript: URLs — this is defence in
+  // depth for anything that renders outside the CSP (exports, embeds).
+  safeHref(value) {
+    const v = String(value ?? '').trim();
+    if (v.startsWith('#') || v.startsWith('/')) return this.escapeHtml(v);
+    if (/^https?:\/\//i.test(v) && !/[\x00-\x20\x7f]/.test(v)) {
+      try {
+        const url = new URL(v);
+        if (!url.username && !url.password) return this.escapeHtml(url.href);
+      } catch { /* fall through */ }
+    }
+    return '#';
+  },
+
   externalLinkAttributes(value) {
     if (typeof value !== 'string' || value.length > 4096 || !/^https?:\/\//i.test(value.trim())
       || /[\x00-\x20\x7f]/.test(value.trim())) return '';

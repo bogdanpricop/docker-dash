@@ -54,18 +54,23 @@ const notifications = {
     return getDb().prepare('SELECT COUNT(*) as c FROM notifications WHERE (user_id = ? OR user_id IS NULL) AND is_read = 0')
       .get(userId).c;
   },
-  delete(id, userId) {
-    getDb().prepare('DELETE FROM notifications WHERE id = ? AND (user_id = ? OR user_id IS NULL)')
-      .run(id, userId);
+  // Security (2026-12 audit M4): global notifications (user_id IS NULL) are
+  // shared state — any user could delete them for everyone. Deletion of global
+  // rows is admin-only; mark-read stays shared (it is reversible and the bell
+  // has no per-user read state yet).
+  delete(id, userId, isAdmin = false) {
+    const scope = isAdmin ? '(user_id = ? OR user_id IS NULL)' : 'user_id = ?';
+    getDb().prepare(`DELETE FROM notifications WHERE id = ? AND ${scope}`).run(id, userId);
   },
-  bulkAction(ids, userId, action) {
+  bulkAction(ids, userId, action, isAdmin = false) {
     const db = getDb();
     const placeholders = ids.map(() => '?').join(',');
     if (action === 'read') {
       db.prepare(`UPDATE notifications SET is_read = 1 WHERE id IN (${placeholders}) AND (user_id = ? OR user_id IS NULL)`)
         .run(...ids, userId);
     } else if (action === 'delete') {
-      db.prepare(`DELETE FROM notifications WHERE id IN (${placeholders}) AND (user_id = ? OR user_id IS NULL)`)
+      const scope = isAdmin ? '(user_id = ? OR user_id IS NULL)' : 'user_id = ?';
+      db.prepare(`DELETE FROM notifications WHERE id IN (${placeholders}) AND ${scope}`)
         .run(...ids, userId);
     }
   },

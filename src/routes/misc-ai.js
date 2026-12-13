@@ -5,11 +5,33 @@
 // Mounted at /ai. Uses raw https requests to OpenAI / Ollama — no SDK.
 
 const { Router } = require('express');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireRole } = require('../middleware/auth');
+const httpUrl = require('../utils/http-url');
 
 const router = Router();
 
-router.post('/chat', requireAuth, async (req, res) => {
+// Security (2026-12 audit M1): these routes were only admin-gated by accident
+// (routes/ai.js mounts earlier on /api/ai with a router-wide admin check).
+// Make the requirement explicit so a mount reorder can't expose the
+// user-supplied-baseUrl fetch below to every authenticated user.
+router.use(requireAuth, requireRole('admin'));
+
+// Validate a user-supplied Ollama base URL: http(s) shape + never a
+// link-local/metadata destination (private LAN endpoints remain fine — that is
+// where self-hosted Ollama lives).
+async function _safeBaseUrl(raw, fallback) {
+  const value = raw || fallback;
+  const parsed = httpUrl(value);
+  if (!parsed) throw Object.assign(new Error('Invalid baseUrl'), { status: 400 });
+  try {
+    await httpUrl.assertSafeOutboundUrl(parsed);
+  } catch (err) {
+    throw Object.assign(new Error(err.message), { status: 400 });
+  }
+  return value;
+}
+
+router.post('/chat', async (req, res) => {
   const { prompt, provider = 'ollama', config: aiConfig = {} } = req.body;
   if (!prompt) return res.status(400).json({ error: 'prompt is required' });
 
@@ -40,7 +62,7 @@ router.post('/chat', requireAuth, async (req, res) => {
       });
 
     } else if (provider === 'ollama') {
-      const baseUrl = aiConfig.baseUrl || process.env.OLLAMA_URL || 'http://localhost:11434';
+      const baseUrl = await _safeBaseUrl(aiConfig.baseUrl, process.env.OLLAMA_URL || 'http://localhost:11434');
       const model = aiConfig.model || 'llama3';
       const http = require(baseUrl.startsWith('https') ? 'https' : 'http');
       const bodyStr = JSON.stringify({ model, prompt, stream: false });
@@ -69,7 +91,7 @@ router.post('/chat', requireAuth, async (req, res) => {
 
     res.json({ response });
   } catch (err) {
-    res.status(500).json({ error: 'Internal server error' });
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Internal server error' });
   }
 });
 
@@ -168,7 +190,7 @@ Respond with ONLY the docker-compose.yml content, no markdown fences, no explana
           req2.write(body); req2.end();
         });
       } else {
-        const baseUrl = aiConfig.baseUrl || process.env.OLLAMA_URL || 'http://localhost:11434';
+        const baseUrl = await _safeBaseUrl(aiConfig.baseUrl, process.env.OLLAMA_URL || 'http://localhost:11434');
         const model = aiConfig.model || 'llama3';
         const http2 = require(baseUrl.startsWith('https') ? 'https' : 'http');
         const bodyStr = JSON.stringify({ model, prompt, stream: false });
@@ -195,7 +217,7 @@ Respond with ONLY the docker-compose.yml content, no markdown fences, no explana
     const compose = await callAi();
     res.json({ compose, repo: `${owner}/${repo}` });
   } catch (err) {
-    res.status(500).json({ error: 'Internal server error' });
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Internal server error' });
   }
 });
 

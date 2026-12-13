@@ -87,7 +87,7 @@ const CopilotPage = {
                   <td class="text-sm text-dim">${Utils.escapeHtml(r.why || '')}</td>
                   <td style="text-align:right;white-space:nowrap">
                     ${(r.fixAction && this._isAdmin) ? `<button class="btn btn-xs btn-primary" data-cp-fix="${i}"><i class="fas fa-wand-magic-sparkles"></i> Apply fix</button> ` : ''}
-                    ${r.link ? `<a class="btn btn-xs btn-secondary" href="${Utils.escapeHtml(r.link)}"><i class="fas fa-arrow-right"></i> ${Utils.escapeHtml(r.action || 'Open')}</a>` : ''}
+                    ${r.link ? `<a class="btn btn-xs btn-secondary" href="${Utils.safeHref(r.link)}"><i class="fas fa-arrow-right"></i> ${Utils.escapeHtml(r.action || 'Open')}</a>` : ''}
                   </td>
                 </tr>`).join('')}</tbody></table>`}
         </div>

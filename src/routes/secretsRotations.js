@@ -1,7 +1,7 @@
 'use strict';
 
 const { Router } = require('express');
-const { requireAuth, requireRole } = require('../middleware/auth');
+const { requireAuth, requireRole, writeable } = require('../middleware/auth');
 const { getClientIp } = require('../utils/helpers');
 const auditService = require('../services/audit');
 const { getDb } = require('../db');
@@ -62,7 +62,7 @@ router.get('/summary', requireAuth, requireRole('admin', 'operator'), (req, res)
 
 // POST /bulk — register a list of secrets from the wizard (idempotent on unique key)
 // FIX #25 — honour force_update_intervals flag to preserve user-tuned rotation fields
-router.post('/bulk', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/bulk', requireAuth, requireRole('admin'), writeable, (req, res) => {
   try {
     const { appName = '', hostId = 0, secrets = [], force_update_intervals = false } = req.body;
     if (!Array.isArray(secrets) || secrets.length === 0) {
@@ -167,7 +167,7 @@ router.post('/bulk', requireAuth, requireRole('admin'), (req, res) => {
 });
 
 // POST /:id/mark-rotated — mark as rotated now, reset next_due_at
-router.post('/:id/mark-rotated', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/:id/mark-rotated', requireAuth, requireRole('admin'), writeable, (req, res) => {
   try {
     const db = getDb();
     const row = db.prepare('SELECT * FROM secret_rotations WHERE id = ?').get(parseInt(req.params.id));
@@ -200,7 +200,7 @@ router.post('/:id/mark-rotated', requireAuth, requireRole('admin'), (req, res) =
 });
 
 // PATCH /:id — update interval / notes
-router.patch('/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.patch('/:id', requireAuth, requireRole('admin'), writeable, (req, res) => {
   try {
     const db = getDb();
     const row = db.prepare('SELECT * FROM secret_rotations WHERE id = ?').get(parseInt(req.params.id));
@@ -221,7 +221,7 @@ router.patch('/:id', requireAuth, requireRole('admin'), (req, res) => {
 });
 
 // DELETE /:id — untrack
-router.delete('/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.delete('/:id', requireAuth, requireRole('admin'), writeable, (req, res) => {
   try {
     const db = getDb();
     const row = db.prepare('SELECT * FROM secret_rotations WHERE id = ?').get(parseInt(req.params.id));

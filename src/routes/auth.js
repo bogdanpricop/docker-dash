@@ -163,8 +163,18 @@ router.post('/mfa/recovery',
   }
 );
 
+// Security (2026-12 audit L3): MFA enrollment must come from a signed-in
+// session — a stolen write API key must not be able to (re)enroll MFA and
+// lock the real user into an attacker-controlled factor. Matches passkeys.
+function mfaSessionOnly(req, res, next) {
+  if (req.user?.apiKey || req.user?.serviceToken) {
+    return res.status(403).json({ error: 'A signed-in session is required to manage MFA (API keys cannot)' });
+  }
+  next();
+}
+
 // Setup MFA (generate secret, return otpauth URI)
-router.post('/mfa/setup', requireAuth, writeable, (req, res) => {
+router.post('/mfa/setup', requireAuth, mfaSessionOnly, writeable, (req, res) => {
   try {
     const result = authService.mfaSetup(req.user.id);
     if (result.error) return res.status(400).json({ error: result.error });
@@ -176,7 +186,7 @@ router.post('/mfa/setup', requireAuth, writeable, (req, res) => {
 });
 
 // Enable MFA (verify first code)
-router.post('/mfa/enable', requireAuth, writeable, (req, res) => {
+router.post('/mfa/enable', requireAuth, mfaSessionOnly, writeable, (req, res) => {
   try {
     const { code } = req.body;
     if (!code) return res.status(400).json({ error: 'TOTP code required' });
@@ -192,7 +202,7 @@ router.post('/mfa/enable', requireAuth, writeable, (req, res) => {
 });
 
 // Disable MFA (requires password confirmation)
-router.post('/mfa/disable', requireAuth, writeable, async (req, res) => {
+router.post('/mfa/disable', requireAuth, mfaSessionOnly, writeable, async (req, res) => {
   try {
     const { password } = req.body;
     if (!password) return res.status(400).json({ error: 'Password required to disable MFA' });
@@ -1015,7 +1025,19 @@ router.post('/ldap/test', requireAuth, requireRole('admin'), async (req, res) =>
   try {
     const { host, port, tls, tlsSkipVerify, caCert, bindDn, bindPassword, baseDn, userFilter, uidAttr } = req.body;
     const existing = ldapService.getConfig();
-    const finalPassword = bindPassword && bindPassword !== '••••••••' ? bindPassword : existing?.bindPassword;
+    const usingStoredPassword = !bindPassword || bindPassword === '••••••••';
+    // Security (2026-12 audit M6): the stored bind password may only be sent
+    // to the LDAP endpoint it was saved for. Testing a DIFFERENT host/port/DN
+    // with the stored secret would exfiltrate it to an arbitrary server —
+    // require the caller to type the password in that case.
+    if (usingStoredPassword && existing) {
+      const samePort = String(port ?? '') === '' || String(port) === String(existing.port ?? '');
+      const sameTarget = host === existing.host && samePort && bindDn === existing.bindDn;
+      if (!sameTarget) {
+        return res.status(400).json({ error: 'The stored bind password can only be tested against the saved LDAP host/port/bindDn. Enter the password explicitly to test a different target.' });
+      }
+    }
+    const finalPassword = usingStoredPassword ? existing?.bindPassword : bindPassword;
     if (!host || !bindDn || !finalPassword || !baseDn) {
       return res.status(400).json({ error: 'host, bindDn, bindPassword and baseDn are required' });
     }

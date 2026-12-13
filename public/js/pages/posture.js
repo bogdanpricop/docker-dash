@@ -198,7 +198,7 @@ const PosturePage = {
           ${r.steps ? `<p class="text-sm" style="white-space:pre-wrap">${Utils.escapeHtml(r.steps)}</p>` : ''}
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             ${(r.action && this._isAdmin && !f.muted) ? `<button class="btn btn-sm btn-primary" id="pt-apply"><i class="fas fa-wand-magic-sparkles"></i> Apply fix</button>` : ''}
-            ${r.link ? `<a class="btn btn-sm ${r.action ? 'btn-secondary' : 'btn-primary'}" href="${Utils.escapeHtml(r.link)}" id="pt-goto"><i class="fas fa-arrow-right"></i> ${Utils.escapeHtml(r.label || 'Open')}</a>` : ''}
+            ${r.link ? `<a class="btn btn-sm ${r.action ? 'btn-secondary' : 'btn-primary'}" href="${Utils.safeHref(r.link)}" id="pt-goto"><i class="fas fa-arrow-right"></i> ${Utils.escapeHtml(r.label || 'Open')}</a>` : ''}
           </div>
         </div>
         ${f.muted

@@ -188,7 +188,7 @@ const NotificationsPage = {
       <tr style="${n.is_read ? 'opacity:0.7' : 'font-weight:500'}">
         <td><input type="checkbox" class="notif-checkbox" data-id="${n.id}" ${isSelected ? 'checked' : ''}></td>
         <td><i class="fas ${iconClass}" style="color:${color}" title="${Utils.escapeHtml(severity)}"></i></td>
-        <td>${Utils.escapeHtml(n.title || '')}${n.link ? ` <a href="${Utils.escapeHtml(n.link)}" style="color:var(--accent);font-size:12px"><i class="fas fa-external-link-alt"></i></a>` : ''}</td>
+        <td>${Utils.escapeHtml(n.title || '')}${n.link ? ` <a href="${Utils.safeHref(n.link)}" style="color:var(--accent);font-size:12px"><i class="fas fa-external-link-alt"></i></a>` : ''}</td>
         <td class="text-muted text-sm">${Utils.escapeHtml(n.message || '')}</td>
         <td class="text-muted text-sm" title="${Utils.formatDate(n.created_at)}">${Utils.timeAgo(n.created_at)}</td>
         <td>${n.is_read ? '<span class="badge" style="background:var(--surface2);color:var(--text-muted)">' + i18n.t('pages.notifications.read') + '</span>' : '<span class="badge badge-info">' + i18n.t('pages.notifications.unread') + '</span>'}</td>

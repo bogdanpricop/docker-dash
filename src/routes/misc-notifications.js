@@ -39,7 +39,8 @@ router.post('/read-all', requireAuth, (req, res) => {
 });
 
 router.delete('/:id', requireAuth, (req, res) => {
-  try { notifications.delete(parseInt(req.params.id), req.user.id); res.json({ ok: true }); }
+  // Security (2026-12 audit M4): only admins can delete global notifications.
+  try { notifications.delete(parseInt(req.params.id), req.user.id, req.user.role === 'admin'); res.json({ ok: true }); }
   catch (err) { log.error('notifications delete', err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
@@ -55,7 +56,7 @@ router.post('/bulk', requireAuth, (req, res) => {
     if (ids.length > 1000) {
       return res.status(413).json({ error: 'ids array exceeds max of 1000; split into multiple calls' });
     }
-    notifications.bulkAction(ids.map(id => parseInt(id)), req.user.id, action);
+    notifications.bulkAction(ids.map(id => parseInt(id)), req.user.id, action, req.user.role === 'admin');
     res.json({ ok: true });
   } catch (err) { log.error('notifications bulkAction', err); res.status(500).json({ error: 'Internal server error' }); }
 });

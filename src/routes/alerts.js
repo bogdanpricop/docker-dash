@@ -45,8 +45,12 @@ router.get('/history', requireAuth, (req, res) => {
   res.json(alertService.getAlertHistory({ page: parseInt(page) || 1, limit: safeLimit }));
 });
 
-router.post('/events/:id/acknowledge', requireAuth, writeable, asyncHandler((req, res) => {
+// Security (2026-12 audit M5): acknowledging changes operational state —
+// align with the rule-mutation roles instead of any authenticated session.
+router.post('/events/:id/acknowledge', requireAuth, requireRole('admin', 'operator'), writeable, asyncHandler((req, res) => {
   alertService.acknowledge(parseInt(req.params.id), req.user.id);
+  auditService.log({ userId: req.user.id, username: req.user.username,
+    action: 'alert_acknowledge', targetType: 'alert_event', targetId: req.params.id, ip: getClientIp(req) });
   res.json({ ok: true });
 }));
 

@@ -107,9 +107,9 @@ const AlertsPage = {
         <tbody>${items.map(r => `
           <tr>
             <td>${Utils.escapeHtml(r.name)}</td>
-            <td><span class="badge badge-info">${r.metric}</span></td>
-            <td class="mono text-sm">${r.operator} ${r.threshold}${r.metric.includes('percent') ? '%' : ''} for ${r.duration_seconds || 0}s</td>
-            <td><span class="badge severity-${r.severity}">${r.severity}</span></td>
+            <td><span class="badge badge-info">${Utils.escapeHtml(r.metric)}</span></td>
+            <td class="mono text-sm">${Utils.escapeHtml(r.operator)} ${Utils.escapeHtml(String(r.threshold))}${String(r.metric || '').includes('percent') ? '%' : ''} for ${parseInt(r.duration_seconds) || 0}s</td>
+            <td><span class="badge severity-${Utils.escapeHtml(r.severity)}">${Utils.escapeHtml(r.severity)}</span></td>
             <td>${r.is_active ? `<span class="text-green">${i18n.t('common.active')}</span>` : `<span class="text-muted">${i18n.t('common.disabled')}</span>`}</td>
             <td>
               <div class="action-btns">
