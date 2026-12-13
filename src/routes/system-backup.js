@@ -189,7 +189,7 @@ router.post('/s3', requireAuth, requireRole('admin'), writeable, async (req, res
     try { fileContent = fs.readFileSync(tmpSnap); } finally { try { fs.unlinkSync(tmpSnap); } catch { /* best effort */ } }
     const encKeyManual = process.env.BACKUP_ENCRYPTION_KEY;
     const useEncManual = encKeyManual && encKeyManual.length >= 32;
-    if (useEncManual) fileContent = require('../utils/backup-crypto').encryptBackup(fileContent, encKeyManual);
+    if (useEncManual) fileContent = await require('../utils/backup-crypto').encryptBackup(fileContent, encKeyManual);
 
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const key = `${prefix || 'docker-dash'}/${timestamp}-docker-dash.db${useEncManual ? '.enc' : ''}`;

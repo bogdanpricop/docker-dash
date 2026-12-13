@@ -31,6 +31,10 @@ function pruneOldSnapshots({ retentionDays = null } = {}) {
       AND status IN ('success', 'failed', 'rolled_back')
       AND (completed_at IS NOT NULL AND completed_at < datetime('now', '-' || ? || ' days'))
   `).run(days);
+  // Expired, never-applied plans hold compose diffs — purge them here too, not
+  // only opportunistically on the next /plan call (2026-12 review #7d).
+  try { getDb().prepare(`DELETE FROM remediation_plans WHERE expires_at < datetime('now')`).run(); }
+  catch { /* table may not exist on very old DBs mid-upgrade */ }
   if (result.changes > 0) {
     log.info('Pruned remediation snapshots', { deletedBlobs: result.changes, retentionDays: days });
   }

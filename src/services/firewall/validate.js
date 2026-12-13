@@ -58,9 +58,13 @@ function sanitizeReason(reason) {
 }
 
 // Shape of the comment tags this app writes: `APPFW uuid=<uuid>[ reason=<text>]`.
-const COMMENT_TAG_RE = /^APPFW(?:_| uuid=)[A-Za-z0-9-]{1,64}( reason=[\w .:@-]{0,120})?$/;
+// The reason part accepts '/' because rules created before 2026-12 stored it
+// (for example "block 10.0.0.0/8"); the tag is only ever used as execFile argv
+// or a plain substring match in Node, never in a shell.
+const COMMENT_TAG_RE = /^APPFW(?:_| uuid=)[A-Za-z0-9-]{1,64}( reason=[\w .:@/-]{0,120})?$/;
 const RULE_UUID_RE = /^[A-Za-z0-9-]{1,64}$/;
-const CHAIN_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+// nftables stores "inet filter input" (with spaces); firewalld stores a zone.
+const CHAIN_NAME_RE = /^[A-Za-z0-9_ -]{1,64}$/;
 
 /**
  * Security (2026-12 audit C4): /remove used to pass the raw client payload to

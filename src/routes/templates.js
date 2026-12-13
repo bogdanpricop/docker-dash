@@ -946,6 +946,24 @@ function _parseComposeServices(composeYaml, namespace = null) {
   return out;
 }
 
+// True when the only difference between the template compose and the submitted
+// compose is services.*.environment — the one section the configurator edits
+// and the one that cannot grant host access (2026-12 audit C3 / review #6).
+function _isEnvOnlyComposeChange(baseText, customText) {
+  try {
+    const strip = (text) => {
+      const doc = yaml.parse(text) || {};
+      for (const svc of Object.values(doc.services || {})) {
+        if (svc && typeof svc === 'object') delete svc.environment;
+      }
+      return JSON.stringify(doc);
+    };
+    return strip(baseText) === strip(customText);
+  } catch {
+    return false;
+  }
+}
+
 // Deploy a template via Docker API (dockerode — works on any host)
 router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writeable, requireFeature('create'), asyncHandler(async (req, res) => {
   const t = findTemplate(req.params.id);
@@ -963,9 +981,13 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
 
     // Security (2026-12 audit C3): a custom compose body is arbitrary container
     // config (image, cmd, binds). Operators may deploy the curated template
-    // as-is; only admins may deploy modified YAML.
-    if (req.body.compose && !isAdmin) {
-      return res.status(403).json({ error: 'Only admins can deploy a modified compose. Operators can deploy the template as published.' });
+    // as-is or with ENVIRONMENT-ONLY changes (the configurator edits env
+    // values such as passwords and always sends the compose text); any other
+    // modification — images, commands, volumes, ports — requires admin.
+    if (req.body.compose && typeof req.body.compose === 'string'
+        && req.body.compose !== t.compose && !isAdmin
+        && !_isEnvOnlyComposeChange(t.compose, req.body.compose)) {
+      return res.status(403).json({ error: 'Only admins can deploy a modified compose (operators may change environment values only).' });
     }
     const compose = (req.body.compose && typeof req.body.compose === 'string') ? req.body.compose : t.compose;
 
@@ -981,6 +1003,45 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
     const dockerService = require('../services/docker');
     const docker = dockerService.getDocker(req.hostId);
     const results = [];
+
+    // Security (2026-12 review finding #4): validate EVERYTHING before any
+    // side effect. The old flow removed/pulled per service as it went, so a
+    // 403/409 on service N left services 1..N-1 already destroyed/recreated.
+    const NAMED_VOLUME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+    for (const svc of services) {
+      if (!svc.image) {
+        return res.status(400).json({
+          error: `Service "${svc.name}" has no image. Every service in the compose YAML must declare an image:.`,
+          service: svc.name,
+        });
+      }
+      for (const v of (svc.volumes || [])) {
+        if (typeof v === 'string' && v.includes(':')) {
+          const source = v.slice(0, v.indexOf(':'));
+          if (!NAMED_VOLUME_RE.test(source) && !isAdmin) {
+            return res.status(403).json({
+              error: `Volume "${v}" is a host-path bind mount; only admins can deploy templates with host binds.`,
+              service: svc.name,
+            });
+          }
+        }
+      }
+      const plannedName = svc.containerName
+        || (services.length === 1 ? stackName : `${stackName}-${svc.name}`);
+      try {
+        const info = await docker.getContainer(plannedName).inspect();
+        const owner = info?.Config?.Labels?.['com.docker.compose.project'] || null;
+        if (owner !== stackName) {
+          return res.status(409).json({
+            error: `Container name "${plannedName}" is already used by ${owner ? `stack "${owner}"` : 'an unmanaged container'}. Choose another name.`,
+            service: svc.name, containerName: plannedName,
+          });
+        }
+      } catch (e) {
+        if (e.statusCode && e.statusCode !== 404) throw e;
+        /* does not exist — fine */
+      }
+    }
 
     // v8.7.3: create a per-stack user-defined bridge network and attach every
     // service to it with its service-name as an alias — exactly what
@@ -1103,21 +1164,10 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
         createOpts.HostConfig.PortBindings[cPort] = [binding];
       }
 
-      // Volumes (short-form "name:/path" or "./host:/path[:ro]").
-      // Security (2026-12 audit C3): a host-path bind (/, ./, ~) mounts the
-      // host filesystem — including /var/run/docker.sock — into an arbitrary
-      // image, which is root on the host. Named volumes are always allowed;
-      // host-path binds require admin.
-      const NAMED_VOLUME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+      // Volumes (short-form "name:/path" or "./host:/path[:ro]"). Host-path
+      // binds were authorized in the pre-pass above (admin-only, audit C3).
       for (const v of (svc.volumes || [])) {
         if (typeof v === 'string' && v.includes(':')) {
-          const source = v.slice(0, v.indexOf(':'));
-          if (!NAMED_VOLUME_RE.test(source) && !isAdmin) {
-            return res.status(403).json({
-              error: `Volume "${v}" is a host-path bind mount; only admins can deploy templates with host binds.`,
-              service: svc.name,
-            });
-          }
           createOpts.HostConfig.Binds.push(v);
         }
       }

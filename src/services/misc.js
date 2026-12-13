@@ -60,7 +60,7 @@ const notifications = {
   // has no per-user read state yet).
   delete(id, userId, isAdmin = false) {
     const scope = isAdmin ? '(user_id = ? OR user_id IS NULL)' : 'user_id = ?';
-    getDb().prepare(`DELETE FROM notifications WHERE id = ? AND ${scope}`).run(id, userId);
+    return getDb().prepare(`DELETE FROM notifications WHERE id = ? AND ${scope}`).run(id, userId).changes;
   },
   bulkAction(ids, userId, action, isAdmin = false) {
     const db = getDb();

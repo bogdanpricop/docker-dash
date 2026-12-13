@@ -19,11 +19,13 @@ if (!key) {
   console.error('Set BACKUP_ENCRYPTION_KEY in the environment.');
   process.exit(2);
 }
-try {
-  const plain = decryptBackup(fs.readFileSync(inFile), key);
-  fs.writeFileSync(outFile, plain, { mode: 0o600 });
-  console.log(`Decrypted ${inFile} -> ${outFile} (${plain.length} bytes)`);
-} catch (err) {
-  console.error(`Decryption failed: ${err.message}`);
-  process.exit(1);
-}
+(async () => {
+  try {
+    const plain = await decryptBackup(fs.readFileSync(inFile), key);
+    fs.writeFileSync(outFile, plain, { mode: 0o600 });
+    console.log(`Decrypted ${inFile} -> ${outFile} (${plain.length} bytes)`);
+  } catch (err) {
+    console.error(`Decryption failed: ${err.message}`);
+    process.exit(1);
+  }
+})();

@@ -40,8 +40,11 @@ router.post('/read-all', requireAuth, (req, res) => {
 
 router.delete('/:id', requireAuth, (req, res) => {
   // Security (2026-12 audit M4): only admins can delete global notifications.
-  try { notifications.delete(parseInt(req.params.id), req.user.id, req.user.role === 'admin'); res.json({ ok: true }); }
-  catch (err) { log.error('notifications delete', err); res.status(500).json({ error: 'Internal server error' }); }
+  try {
+    const deleted = notifications.delete(parseInt(req.params.id), req.user.id, req.user.role === 'admin');
+    if (!deleted) return res.status(404).json({ error: 'Notification not found or not deletable (global notifications are admin-managed)' });
+    res.json({ ok: true });
+  } catch (err) { log.error('notifications delete', err); res.status(500).json({ error: 'Internal server error' }); }
 });
 
 router.post('/bulk', requireAuth, (req, res) => {

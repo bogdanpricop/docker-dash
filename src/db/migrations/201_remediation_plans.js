@@ -9,6 +9,9 @@ exports.up = db => db.exec(`
   CREATE TABLE IF NOT EXISTS remediation_plans (
     id TEXT PRIMARY KEY,
     plan_json TEXT NOT NULL,
+    scope_type TEXT,
+    scope_id TEXT,
+    host_id INTEGER NOT NULL DEFAULT 0,
     created_by INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at TEXT NOT NULL

@@ -125,7 +125,11 @@ const handler = (req, res) => {
           // handle. execFile-only — no shell, no awk.
           const lookup = be.buildRemoveLookup();
           const lr = await run(lookup.bin, lookup.argv);
-          if (lr.exitCode !== 0) return send(res, 200, { ok: false, error: lr.stderr || `exit ${lr.exitCode}` });
+          if (lr.exitCode !== 0) {
+            // Chain/table missing means the rule is gone with it.
+            if (/no such file|does not exist/i.test(lr.stderr || '')) return send(res, 200, { ok: true, note: 'chain not present' });
+            return send(res, 200, { ok: false, error: lr.stderr || `exit ${lr.exitCode}` });
+          }
           const tag = rule.comment_tag || `APPFW uuid=${rule.rule_uuid}`;
           const handle = be.parseRemoveHandle(lr.stdout, tag);
           if (handle === null) return send(res, 200, { ok: true, note: 'rule not found' });

@@ -60,11 +60,13 @@ module.exports = function csrf(req, res, next) {
   const cookieToken = req.cookies[TOKEN_NAME];
   const headerToken = req.headers[HEADER_NAME];
 
-  // Security (2026-12 audit L5): constant-time comparison.
+  // Security (2026-12 audit L5): constant-time comparison. Hash both sides
+  // first — equal-length digests mean timingSafeEqual can never throw on
+  // multibyte inputs whose byte length differs from their character length.
   const crypto = require('crypto');
+  const digest = (v) => crypto.createHash('sha256').update(String(v)).digest();
   const matches = typeof cookieToken === 'string' && typeof headerToken === 'string'
-    && cookieToken.length === headerToken.length
-    && crypto.timingSafeEqual(Buffer.from(cookieToken), Buffer.from(headerToken));
+    && crypto.timingSafeEqual(digest(cookieToken), digest(headerToken));
   if (!matches) {
     return res.status(403).json({ error: 'CSRF token missing or invalid', code: 'CSRF_FAILURE' });
   }

@@ -33,7 +33,7 @@ async function _uploadToTargets(date, fileName, jsonString) {
   // an option here because bundles must stay restorable with full fidelity.
   const encKey = process.env.BACKUP_ENCRYPTION_KEY;
   if (encKey && encKey.length >= 32) {
-    buf = require('../utils/backup-crypto').encryptBackup(buf, encKey);
+    buf = await require('../utils/backup-crypto').encryptBackup(buf, encKey);
     fileName = `${fileName}.enc`;
   } else {
     log.warn('Stack archive uploaded UNENCRYPTED — set BACKUP_ENCRYPTION_KEY (>=32 chars) to encrypt off-site stack bundles');

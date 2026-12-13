@@ -125,7 +125,9 @@ const Utils = {
   // depth for anything that renders outside the CSP (exports, embeds).
   safeHref(value) {
     const v = String(value ?? '').trim();
-    if (v.startsWith('#') || v.startsWith('/')) return this.escapeHtml(v);
+    // '//' is protocol-relative (an external destination), so it is excluded
+    // from the internal-path branch.
+    if (v.startsWith('#') || (v.startsWith('/') && !v.startsWith('//'))) return this.escapeHtml(v);
     if (/^https?:\/\//i.test(v) && !/[\x00-\x20\x7f]/.test(v)) {
       try {
         const url = new URL(v);

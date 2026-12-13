@@ -19,9 +19,19 @@ function httpUrl(value, { httpsOnly = false } = {}) {
 // are never a legitimate webhook target and are always refused.
 
 function _normalizeIp(ip) {
-  // ::ffff:a.b.c.d → a.b.c.d so IPv4 checks apply to IPv4-mapped IPv6.
-  const m = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
-  return m ? m[1] : ip;
+  // IPv4-mapped IPv6 → embedded dotted IPv4, in every spelling: the WHATWG URL
+  // parser and dns answers produce hex forms like ::ffff:a9fe:a9fe or the
+  // fully expanded 0:0:0:0:0:ffff:a9fe:a9fe, not just ::ffff:169.254.169.254
+  // (2026-12 review finding #3).
+  const s = String(ip || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const m = /^([0-9a-f:]*:)ffff:((\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(s);
+  if (m && m[1].replace(/[0:]/g, '') === '') {
+    if (m[3]) return m[3];
+    const hi = parseInt(m[4], 16);
+    const lo = parseInt(m[5], 16);
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+  return s;
 }
 
 function isLinkLocalOrMetadataIp(raw) {

@@ -431,15 +431,15 @@ function startAll() {
       const tempPath = backupPath + '.tmp';
       const encryptedTempPath = tempPath + '.enc';
 
-      db.backup(tempPath).then(() => {
+      db.backup(tempPath).then(async () => {
         try {
           if (useEnc) {
             // Security (2026-12 audit H6): versioned format with a real KDF —
-            // scrypt over the per-file salt. The old format derived the key as
-            // a bare sha256(key) and never used the salt it wrote.
+            // async scrypt over the per-file salt. The old format derived the
+            // key as a bare sha256(key) and never used the salt it wrote.
             const { encryptBackup } = require('../utils/backup-crypto');
             const plain = fss.readFileSync(tempPath);
-            const out = encryptBackup(plain, encKey);
+            const out = await encryptBackup(plain, encKey);
             fss.writeFileSync(encryptedTempPath, out, { mode: 0o600 });
             fss.renameSync(encryptedTempPath, backupPath);
             fss.unlinkSync(tempPath);

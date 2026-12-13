@@ -41,7 +41,7 @@ router.get('/config', requireAuth, requireRole('admin', 'operator'), (req, res) 
 // ─── Plan ──────────────────────────────────────────────
 
 // POST /plan — build a remediation plan
-router.post('/plan', requireAuth, requireRole('admin'), async (req, res) => {
+router.post('/plan', requireAuth, requireRole('admin'), writeable, async (req, res) => {
   try {
     const { scope, findings } = req.body || {};
     if (!scope || !scope.type) return res.status(400).json({ error: 'scope.type required' });
@@ -73,10 +73,13 @@ router.post('/plan', requireAuth, requireRole('admin'), async (req, res) => {
     planObj.planId = crypto.randomUUID();
     const db = getDb();
     db.prepare(`DELETE FROM remediation_plans WHERE expires_at < datetime('now')`).run();
+    // Scope and host are frozen with the plan: /apply uses THESE, never the
+    // body, so the job's lock/audit target always matches the stored steps.
     db.prepare(`
-      INSERT INTO remediation_plans (id, plan_json, created_by, expires_at)
-      VALUES (?, ?, ?, datetime('now', '+60 minutes'))
-    `).run(planObj.planId, JSON.stringify(planObj), req.user.id);
+      INSERT INTO remediation_plans (id, plan_json, scope_type, scope_id, host_id, created_by, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now', '+60 minutes'))
+    `).run(planObj.planId, JSON.stringify(planObj), scope.type, String(scope.id || scope.name),
+      scope.hostId || 0, req.user.id);
 
     auditService.log({
       userId: req.user.id, username: req.user.username,
@@ -103,28 +106,27 @@ router.post('/plan', requireAuth, requireRole('admin'), async (req, res) => {
 // POST /apply — create a job from a plan and execute async
 router.post('/apply', requireAuth, requireRole('admin'), writeable, async (req, res) => {
   try {
-    const { planId, mode, scope, scheduledAt } = req.body || {};
+    const { planId, mode, scheduledAt } = req.body || {};
     // Security (2026-12 audit C1): only server-generated plans may run. An
     // inline plan object in the body is rejected — it would allow arbitrary
     // command execution via step.liveUpdate and arbitrary file writes via
-    // step.composeFile.
+    // step.composeFile. The scope/host come from the stored plan, never the
+    // body, and a plan is consumed on apply (no replay).
     if (!planId || typeof planId !== 'string') {
       return res.status(400).json({ error: 'planId required — build the plan via POST /api/remediate/plan first' });
     }
     if (!['apply-local', 'pr', 'artifact'].includes(mode)) {
       return res.status(400).json({ error: `Invalid mode: ${mode}` });
     }
-    if (!scope || !scope.type || (!scope.id && !scope.name)) {
-      return res.status(400).json({ error: 'scope required' });
-    }
 
     const planRow = getDb().prepare(
-      `SELECT plan_json FROM remediation_plans WHERE id = ? AND expires_at >= datetime('now')`
+      `SELECT plan_json, scope_type, scope_id, host_id FROM remediation_plans WHERE id = ? AND expires_at >= datetime('now')`
     ).get(planId);
     if (!planRow) {
-      return res.status(410).json({ error: 'Plan not found or expired (plans are valid for 60 minutes) — rebuild it via POST /api/remediate/plan' });
+      return res.status(410).json({ error: 'Plan not found, expired or already applied (plans are single-use, valid for 60 minutes) — rebuild it via POST /api/remediate/plan' });
     }
     const plan = JSON.parse(planRow.plan_json);
+    const scope = { type: planRow.scope_type, id: planRow.scope_id, hostId: planRow.host_id };
 
     let job;
     try {
@@ -143,6 +145,9 @@ router.post('/apply', requireAuth, requireRole('admin'), writeable, async (req, 
       }
       throw e;
     }
+
+    // Single-use: consume the plan so it cannot be replayed.
+    getDb().prepare('DELETE FROM remediation_plans WHERE id = ?').run(planId);
 
     // Kick off async ONLY if not scheduled — scheduler picks it up later
     if (!job.scheduled) {

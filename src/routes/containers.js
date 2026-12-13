@@ -292,20 +292,44 @@ router.put('/:name/meta', requireAuth, requireRole('admin', 'operator'), writeab
 // compose/run exports already applied, and the Docker Dash container itself
 // (isSelf) is redacted for everyone — its env holds ENCRYPTION_KEY, APP_SECRET
 // and the bootstrap admin password.
+// Beyond redactEnvPair's name patterns: key names ending in KEY/KEYS/DSN
+// (ENCRYPTION_KEY, BACKUP_ENCRYPTION_KEY, SENTRY_DSN, ...) and any value that
+// embeds credentials in URL userinfo (postgres://user:pass@..., redis://:pw@...).
+const EXTRA_SECRET_KEY = /(^|_)(key|keys|dsn)$/i;
+const CREDENTIAL_URL_VALUE = /^[a-z][a-z0-9+.-]*:\/\/[^@/\s]*:[^@/\s]+@/i;
+function _redactPair(pair, redactEverything) {
+  const s = String(pair ?? '');
+  const eq = s.indexOf('=');
+  if (eq <= 0) return { text: s, redacted: false };
+  const key = s.slice(0, eq);
+  const value = s.slice(eq + 1);
+  if (redactEverything && value !== '') return { text: `${key}=<redacted>`, redacted: true };
+  const base = cliTransparency.redactEnvPair(s);
+  if (base.redacted) return base;
+  if (EXTRA_SECRET_KEY.test(key) || CREDENTIAL_URL_VALUE.test(value)) {
+    return { text: `${key}=<redacted>`, redacted: true };
+  }
+  return base;
+}
+
 function redactInspectSecrets(data, req) {
   const isAdmin = req.user?.role === 'admin';
   if (isAdmin && !data.isSelf) return data;
+  // The Docker Dash container's own env is the master-key material
+  // (ENCRYPTION_KEY, APP_SECRET, ...) — redact every value there, for every
+  // role (admins read it on the host if they truly need it).
+  const redactEverything = Boolean(data.isSelf);
   let redacted = false;
   if (Array.isArray(data.env)) {
     data.env = data.env.map((pair) => {
-      const r = cliTransparency.redactEnvPair(pair);
+      const r = _redactPair(pair, redactEverything);
       if (r.redacted) redacted = true;
       return r.text;
     });
   }
   if (data.labels && typeof data.labels === 'object') {
     for (const [k, v] of Object.entries(data.labels)) {
-      const r = cliTransparency.redactEnvPair(`${k}=${v}`);
+      const r = _redactPair(`${k}=${v}`, false);
       if (r.redacted) { data.labels[k] = '<redacted>'; redacted = true; }
     }
   }
@@ -1058,7 +1082,10 @@ router.post('/:id/update', requireAuth, requireRole('admin', 'operator'), writea
 }));
 // Export container config
 router.get('/:id/export', requireAuth, requireContainerAccess('view'), asyncHandler(async (req, res) => {
-  const data = await dockerService.inspectContainer(req.params.id, req.resolvedHostId ?? req.hostId);
+  // Role/isSelf redaction first, so every export format starts from the same
+  // sanitized data; the compose/run generators add their own redaction on top.
+  const data = redactInspectSecrets(
+    await dockerService.inspectContainer(req.params.id, req.resolvedHostId ?? req.hostId), req);
     const { format } = req.query;
 
     if (format === 'compose') {
@@ -1068,9 +1095,7 @@ router.get('/:id/export', requireAuth, requireContainerAccess('view'), asyncHand
       const cmd = generateRunCommand(data);
       res.type('text/plain').send(cmd);
   } else {
-    // Security (2026-12 audit H1): the JSON export gets the same secret
-    // redaction as the compose/run formats.
-    res.json(redactInspectSecrets(data, req));
+    res.json(data); // already redacted above (2026-12 audit H1)
   }
 }));
 
@@ -2174,3 +2199,5 @@ router.post('/:id/deployment-security/:reviewId/:action', requireRole('admin', '
   }));
 
 module.exports = router;
+// Exposed for unit tests of the H1 redaction boundary (2026-12 audit).
+module.exports._internals = { redactInspectSecrets, _redactPair };

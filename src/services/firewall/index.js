@@ -237,7 +237,15 @@ async function _hostRemove(host, row) {
   // (list → parse in Node → delete by handle) instead of an awk script under
   // `sh -c`, so the comment tag never reaches a shell or awk context.
   if (be.removeNeedsHandle) {
-    const raw = await runner.runRead(host, be.buildRemoveLookup(), { timeoutMs: 20000 });
+    let raw;
+    try {
+      raw = await runner.runRead(host, be.buildRemoveLookup(), { timeoutMs: 20000 });
+    } catch (err) {
+      // The chain/table no longer exists (ruleset flushed, reboot) — the rule
+      // is gone with it. The old sh -c script swallowed this the same way.
+      if (/no such file|does not exist/i.test(err.message || '')) return;
+      throw err;
+    }
     const tag = row.comment_tag || `APPFW uuid=${row.rule_uuid}`;
     const handle = be.parseRemoveHandle(raw, tag);
     if (handle === null) return; // already gone — treat as removed

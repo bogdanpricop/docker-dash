@@ -41,20 +41,64 @@ describe('C4 — firewall remove payload validation', () => {
   });
 });
 
+describe('Review follow-ups (2026-12-13)', () => {
+  test('#1 — a real stored nftables row passes removal validation', () => {
+    const out = validateRemoveRule({
+      rule_uuid: 'abc-123',
+      comment_tag: 'APPFW uuid=abc-123 reason=block 10.0.0.0/8', // legacy '/' in reason
+      chain_name: 'inet filter input', // nftables stores spaces
+      action: 'block', scope: 'host', source_ip: '10.0.0.5', protocol: 'tcp', backend: 'nftables',
+    });
+    expect(out.chain_name).toBe('inet filter input');
+    expect(out.comment_tag).toContain('10.0.0.0/8');
+  });
+  test('#2 — ENCRYPTION_KEY and credential URLs are redacted', () => {
+    const { redactInspectSecrets } = require('../routes/containers')._internals;
+    const asViewer = { user: { role: 'viewer' } };
+    const other = redactInspectSecrets({
+      isSelf: false,
+      env: ['ENCRYPTION_KEY=supersecret', 'DATABASE_URL=postgres://u:p@db:5432/x', 'PATH=/bin', 'SENTRY_DSN=https://k@sentry/1'],
+      labels: {},
+    }, asViewer);
+    expect(other.env).toContain('ENCRYPTION_KEY=<redacted>');
+    expect(other.env).toContain('DATABASE_URL=<redacted>');
+    expect(other.env).toContain('SENTRY_DSN=<redacted>');
+    expect(other.env).toContain('PATH=/bin');
+    // The Docker Dash container itself: EVERY value redacted, for admins too.
+    const self = redactInspectSecrets({
+      isSelf: true, env: ['APP_PORT=8101', 'ENCRYPTION_KEY=supersecret'], labels: {},
+    }, { user: { role: 'admin' } });
+    expect(self.env).toEqual(['APP_PORT=<redacted>', 'ENCRYPTION_KEY=<redacted>']);
+    expect(self.secretsRedacted).toBe(true);
+  });
+  test('#3 — hex-form IPv4-mapped IPv6 cannot bypass the outbound guard', async () => {
+    const h = require('../utils/http-url');
+    expect(h.isLinkLocalOrMetadataIp('::ffff:a9fe:a9fe')).toBe(true);
+    expect(h.isLinkLocalOrMetadataIp('0:0:0:0:0:ffff:a9fe:a9fe')).toBe(true);
+    expect(h.isPrivateIp('::ffff:7f00:1')).toBe(true);
+    await expect(h.assertSafeOutboundUrl('http://[::ffff:a9fe:a9fe]/x')).rejects.toThrow(/link-local|metadata/);
+  });
+  test('branch names with + and @ stay valid; leading dash stays refused', () => {
+    const gitService = require('../services/git');
+    expect(() => gitService._validateBranch('feature/x+y@v2')).not.toThrow();
+    expect(() => gitService._validateBranch('-option')).toThrow();
+  });
+});
+
 describe('H5/H6 — backup encryption format', () => {
   const { encryptBackup, decryptBackup, MAGIC } = require('../utils/backup-crypto');
   const key = 'k'.repeat(40);
 
-  test('v2 roundtrip with per-file scrypt salt', () => {
+  test('v2 roundtrip with per-file scrypt salt', async () => {
     const plain = Buffer.from('sqlite-fixture-bytes');
-    const a = encryptBackup(plain, key);
-    const b = encryptBackup(plain, key);
+    const a = await encryptBackup(plain, key);
+    const b = await encryptBackup(plain, key);
     expect(a.subarray(0, 4).equals(MAGIC)).toBe(true);
     expect(a.equals(b)).toBe(false); // different salt/nonce per file
-    expect(decryptBackup(a, key).equals(plain)).toBe(true);
-    expect(() => decryptBackup(a, 'w'.repeat(40))).toThrow();
+    expect((await decryptBackup(a, key)).equals(plain)).toBe(true);
+    await expect(decryptBackup(a, 'w'.repeat(40))).rejects.toThrow();
   });
-  test('legacy v1 files (sha256 key, unused salt) still decrypt', () => {
+  test('legacy v1 files (sha256 key, unused salt) still decrypt', async () => {
     const crypto = require('crypto');
     const plain = Buffer.from('legacy-backup');
     const salt = crypto.randomBytes(16);
@@ -62,10 +106,10 @@ describe('H5/H6 — backup encryption format', () => {
     const cipher = crypto.createCipheriv('aes-256-gcm', crypto.createHash('sha256').update(key).digest(), nonce);
     const ct = Buffer.concat([cipher.update(plain), cipher.final()]);
     const legacy = Buffer.concat([salt, nonce, cipher.getAuthTag(), ct]);
-    expect(decryptBackup(legacy, key).equals(plain)).toBe(true);
+    expect((await decryptBackup(legacy, key)).equals(plain)).toBe(true);
   });
-  test('refuses weak keys', () => {
-    expect(() => encryptBackup(Buffer.from('x'), 'short')).toThrow(/32 characters/);
+  test('refuses weak keys', async () => {
+    await expect(encryptBackup(Buffer.from('x'), 'short')).rejects.toThrow(/32 characters/);
   });
 });
 

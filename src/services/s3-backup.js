@@ -158,7 +158,7 @@ async function uploadBackup() {
     const encKey = process.env.BACKUP_ENCRYPTION_KEY;
     const useEnc = encKey && encKey.length >= 32;
     if (useEnc) {
-      body = require('../utils/backup-crypto').encryptBackup(body, encKey);
+      body = await require('../utils/backup-crypto').encryptBackup(body, encKey);
     } else {
       log.warn('S3 backup uploaded UNENCRYPTED — set BACKUP_ENCRYPTION_KEY (>=32 chars) to encrypt off-site backups');
     }

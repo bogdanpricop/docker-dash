@@ -1643,8 +1643,9 @@ class GitService {
     if (branch === undefined || branch === null || branch === '') return;
     if (typeof branch !== 'string') throw new Error('Branch must be a string');
     if (branch.length > 200) throw new Error('Branch name too long (max 200)');
-    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(branch) || branch.includes('..')) {
-      throw new Error('Invalid branch name: must start with a letter/digit and contain only letters, digits, ".", "_", "/", "-"');
+    // '+' and '@' are legal in git refs and appear in real-world branch names.
+    if (!/^[A-Za-z0-9][A-Za-z0-9._+@/-]*$/.test(branch) || branch.includes('..')) {
+      throw new Error('Invalid branch name: must start with a letter/digit and contain only letters, digits, ".", "_", "+", "@", "/", "-"');
     }
   }
 

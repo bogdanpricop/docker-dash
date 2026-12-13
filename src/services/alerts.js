@@ -128,7 +128,7 @@ class AlertService {
     // Security (2026-12 audit M9): metric/operator/severity are rendered into
     // the UI and interpolated into messages — pin them to known values.
     const METRICS = ['cpu', 'memory', 'cpu_percent', 'memory_percent', 'status_change'];
-    const OPERATORS = ['>', '>=', '<', '<=', '=', '=='];
+    const OPERATORS = ['>', '>=', '<', '<=', '=', '==', '!='];
     const SEVERITIES = ['info', 'warning', 'critical'];
     if (!METRICS.includes(data.metric)) throw Object.assign(new Error(`Invalid metric: ${String(data.metric).slice(0, 40)}`), { status: 400 });
     const operator = data.operator || '>';
