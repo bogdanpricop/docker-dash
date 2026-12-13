@@ -15,6 +15,16 @@ const WhatsNewPage = {
   // Contributors add their entry to _unreleased below; the release process
   // moves those entries into a new numbered release.
   _releases: [
+    {
+      version: '8.96.56', date: '2026-12-13', title: 'Security audit remediation',
+      changes: [
+    { type: 'security', text: 'An external security audit was verified finding by finding and every confirmed issue is closed: remediation plans now execute only as server-generated plans, translations validate language codes before touching files, template deploys cannot bind host paths or replace containers of other stacks as operator, and nftables firewall removal runs without a shell.' },
+        { type: 'security', text: 'Container inspect/export redact secret-shaped environment variables for non-admin roles — and always for the Docker Dash container itself. Audit-log data is admin-only everywhere, cross-host read routes check host visibility and stack permissions, and WebSocket channels are authorized on subscribe and delivery.' },
+        { type: 'security', text: 'Off-site backups (S3, pCloud) and stack archives are encrypted with BACKUP_ENCRYPTION_KEY using a versioned scrypt-based format; webhook credentials are stored hashed plus encrypted; outbound webhooks refuse link-local/metadata targets and no longer follow redirects; replayed git webhook deliveries are ignored.' },
+        { type: 'fix', text: 'The reset-password page works again (its script was blocked by the content security policy) and enforces the 12-character password minimum. MFA enrollment requires a signed-in session, CSRF tokens compare in constant time, and read-only mode covers secret rotations.' },
+        { type: 'fix', text: 'Firewall detection skips backends that are not installed instead of asking them for a sudo password. Detection continues to the installed backend, for example UFW.' },
+      ],
+    },
     { version: '8.96.55', date: '2026-12-11', title: 'AI Compute connection status', changes: [
       { type: 'fix', text: 'Offline AI hosts and unavailable private tunnels return a clear connection status instead of Internal server error, with the last saved sample and automatic retry feedback.' },
       { type: 'improvement', text: 'Model catalog, resource history and operation results remain accessible during host outages. Live actions are disabled until reconnection; authentication and SSH identity failures require attention in Hosts.' },
@@ -3432,14 +3442,7 @@ const WhatsNewPage = {
   // cannot know it in advance. The release process moves these entries into a
   // new numbered release at the top of _releases.
   // Types: feature, fix, improvement, security, breaking
-  _unreleased: [
-    { type: 'security', text: 'An external security audit was verified finding by finding and every confirmed issue is closed: remediation plans now execute only as server-generated plans, translations validate language codes before touching files, template deploys cannot bind host paths or replace containers of other stacks as operator, and nftables firewall removal runs without a shell.' },
-    { type: 'security', text: 'Container inspect/export redact secret-shaped environment variables for non-admin roles — and always for the Docker Dash container itself. Audit-log data is admin-only everywhere, cross-host read routes check host visibility and stack permissions, and WebSocket channels are authorized on subscribe and delivery.' },
-    { type: 'security', text: 'Off-site backups (S3, pCloud) and stack archives are encrypted with BACKUP_ENCRYPTION_KEY using a versioned scrypt-based format; webhook credentials are stored hashed plus encrypted; outbound webhooks refuse link-local/metadata targets and no longer follow redirects; replayed git webhook deliveries are ignored.' },
-    { type: 'fix', text: 'The reset-password page works again (its script was blocked by the content security policy) and enforces the 12-character password minimum. MFA enrollment requires a signed-in session, CSRF tokens compare in constant time, and read-only mode covers secret rotations.' },
-    { type: 'fix', text: 'Firewall detection skips backends that are not installed instead of asking them for a sudo password. Detection continues to the installed backend, for example UFW.' },
-    { type: 'security', text: 'The November OpenSSL CVEs were reviewed against the production image: the vulnerable QUIC, CMS and DANE code paths are not reachable through any image consumer, and the exceptions are time-boxed until Alpine ships the fixed package.' },
-  ],
+  _unreleased: [],
 
   // ─── Render ──────────────────────────────────────
 
