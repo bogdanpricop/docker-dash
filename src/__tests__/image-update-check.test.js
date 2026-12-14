@@ -22,25 +22,30 @@ const { getDb } = require('../db');
 const settings = require('../services/settings');
 const svc = require('../services/image-update-check');
 
-/** Fake docker: containers [{Image, Labels}], images { ref: { local, remote | err } } */
-function fakeDocker(containers, images) {
+/**
+ * Fake docker. containers [{Image, Labels, ImageID?}] (ImageID defaults to 'id:<Image>'),
+ * images { ref: { local, remote | err } }, byId { imageId: [repoDigest strings] } overrides
+ * the per-ref local digest for that image id.
+ */
+function fakeDocker(containers, images, byId = {}) {
   const distribution = jest.fn();
-  return {
-    distribution,
-    listContainers: jest.fn().mockResolvedValue(containers),
-    getImage: ref => ({
-      inspect: async () => {
-        const i = images[ref];
-        return { RepoDigests: i && i.local ? [`${ref.split(':')[0]}@${i.local}`] : [] };
-      },
-      distribution: async () => {
-        distribution(ref);
-        const i = images[ref];
-        if (i.err) throw i.err;
-        return { Descriptor: { digest: i.remote } };
-      },
-    }),
-  };
+  const repoOf = ref => ref.replace(/:[^/:]+$/, '');
+  const withIds = containers.map(c => ({ ImageID: 'id:' + c.Image, ...c }));
+  const getImage = jest.fn(x => ({
+    inspect: async () => {
+      if (byId[x]) return { RepoDigests: byId[x] };
+      const i = images[x.replace(/^id:/, '')];
+      return { RepoDigests: i && i.local ? [`${repoOf(x.replace(/^id:/, ''))}@${i.local}`] : [] };
+    },
+    distribution: async () => {
+      distribution(x);
+      const i = images[x];
+      if (i.err) throw i.err;
+      if (i.hang) return new Promise(() => {});
+      return { Descriptor: { digest: i.remote } };
+    },
+  }));
+  return { distribution, getImage, listContainers: jest.fn().mockResolvedValue(withIds) };
 }
 
 const row = ref => getDb().prepare('SELECT * FROM image_update_status WHERE image_ref = ?').get(ref);
@@ -88,6 +93,80 @@ describe('digest comparison', () => {
   });
 });
 
+describe('running image vs tag', () => {
+  it('flags update_available when one container runs an old image although the tag was re-pulled', async () => {
+    const d = fakeDocker(
+      [{ Image: 'app:1', ImageID: 'old', Labels: {} }, { Image: 'app:1', ImageID: 'new', Labels: {} }],
+      { 'app:1': { remote: D2 } },
+      { old: ['app@' + D1], new: ['app@' + D2] },
+    );
+    useHost(d);
+    await svc.checkAll();
+    const r = row('app:1');
+    expect(r.status).toBe('update_available');
+    expect(r.local_digest).toBe(D1);
+    expect(d.distribution).toHaveBeenCalledTimes(1);
+  });
+
+  it('recreated container (Image is an id, label keeps the ref) is checked via its ImageID', async () => {
+    const d = fakeDocker(
+      [{ Image: 'sha256:' + 'b'.repeat(64), ImageID: 'old', Labels: { 'com.docker-dash.image-reference': 'app:1' } }],
+      { 'app:1': { remote: D2 } },
+      { old: ['app@' + D1] },
+    );
+    useHost(d);
+    await svc.checkAll();
+    expect(row('app:1').status).toBe('update_available');
+  });
+});
+
+describe('reference validation', () => {
+  it.each([
+    ['x:1@/../../evil.com/x:1'],
+    ['a.com/a/../../evil.com/x:1'],
+    ['repo%2f:1'],
+    ['re`po:1'],
+  ])('rejects %s without any daemon image call', async (bad) => {
+    const d = fakeDocker([{ Image: bad, Labels: {} }], {});
+    useHost(d);
+    await svc.checkAll();
+    expect(row(bad).status).toBe('unknown');
+    expect(d.getImage).not.toHaveBeenCalled();
+    expect(d.distribution).not.toHaveBeenCalled();
+  });
+
+  it('still parses registry hosts with ports and nested paths', async () => {
+    const refs = ['ghcr.io/owner/my-app:1.2', 'registry.local:5000/team/app:latest'];
+    const d = fakeDocker(refs.map(Image => ({ Image, Labels: {} })),
+      Object.fromEntries(refs.map(r => [r, { local: D1, remote: D2 }])));
+    useHost(d);
+    await svc.checkAll();
+    for (const r of refs) expect(row(r).status).toBe('update_available');
+  });
+
+  it('parseReference returns the canonical form and rejects bad digests', () => {
+    expect(svc.parseReference('ghcr.io/o/a:1@sha256:' + 'a'.repeat(64))).toEqual({ repo: 'ghcr.io/o/a', tag: '1', canonical: 'ghcr.io/o/a:1' });
+    expect(svc.parseReference('a:1@sha256:zz')).toBeNull();
+    expect(svc.parseReference('a:1@sha256:' + 'a'.repeat(64) + '@x')).toBeNull();
+    expect(svc.parseReference('UPPER/repo:1')).toBeNull();
+  });
+});
+
+describe('timeouts', () => {
+  it('a hanging registry call becomes an error and releases the lock', async () => {
+    const old = svc.TIMEOUTS.distributionMs;
+    svc.TIMEOUTS.distributionMs = 30;
+    try {
+      useHost(fakeDocker([{ Image: 'app:1', Labels: {} }], { 'app:1': { local: D1, hang: true } }));
+      const s = await svc.checkAll();
+      expect(row('app:1').status).toBe('error');
+      expect(row('app:1').error).toMatch(/timed out/);
+      expect(s.errors).toBe(1);
+      expect(svc.isRunning()).toBe(false);
+    } finally { svc.TIMEOUTS.distributionMs = old; }
+  });
+});
+
 describe('ignore semantics', () => {
   it('skips references in the ignore list and containers with the ignore label', async () => {
     settings.set('image_update_ignore_list', JSON.stringify(['listed:1']));
@@ -125,6 +204,30 @@ describe('stale rows', () => {
     useHost({ listContainers: jest.fn().mockRejectedValue(new Error('host down')) });
     await svc.checkAll();
     expect(row('app:1')).toBeDefined();
+  });
+});
+
+describe('removed hosts', () => {
+  it('fleet runs delete rows of unknown hosts but keep hosts that merely errored', async () => {
+    const ins = getDb().prepare('INSERT INTO image_update_status (host_id, image_ref, status, checked_at) VALUES (?, ?, ?, ?)');
+    ins.run(0, 'legacy:1', 'up_to_date', '2026-01-01');
+    ins.run(9, 'gone:1', 'up_to_date', '2026-01-01');
+    ins.run(1, 'down:1', 'up_to_date', '2026-01-01');
+    mockDockerService.getActiveHosts.mockReturnValue([{ id: 1 }, { id: 2 }]);
+    const good = fakeDocker([{ Image: 'app:1', Labels: {} }], { 'app:1': { local: D1, remote: D1 } });
+    mockDockerService.getDocker.mockImplementation(id => (id === 1 ? { listContainers: jest.fn().mockRejectedValue(new Error('down')) } : good));
+    await svc.checkAll();
+    expect(row('legacy:1')).toBeUndefined();
+    expect(row('gone:1')).toBeUndefined();
+    expect(row('down:1')).toBeDefined();
+    expect(row('app:1').host_id).toBe(2);
+  });
+
+  it('single-host runs do not touch other hosts', async () => {
+    getDb().prepare('INSERT INTO image_update_status (host_id, image_ref, status, checked_at) VALUES (?, ?, ?, ?)').run(9, 'other:1', 'up_to_date', '2026-01-01');
+    mockDockerService.getDocker.mockReturnValue(fakeDocker([], {}));
+    await svc.checkAll({ hostId: 2 });
+    expect(row('other:1')).toBeDefined();
   });
 });
 

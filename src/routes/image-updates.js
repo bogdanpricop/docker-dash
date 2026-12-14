@@ -45,12 +45,12 @@ function readSettings() {
 
 router.get('/', requireAuth, asyncHandler(async (req, res) => {
   const items = svc.list(visibleHostIds(req), { status: req.query.status });
-  res.json({ running: svc.isRunning(), items });
+  res.json({ running: svc.isRunning(), items, defaultHostId: hostPermissions.normalizeHostId(0) });
 }));
 
 router.get('/summary', requireAuth, asyncHandler(async (req, res) => {
   const { enabled, intervalHours } = readSettings();
-  res.json({ ...svc.summary(visibleHostIds(req)), running: svc.isRunning(), enabled, intervalHours });
+  res.json({ ...svc.summary(visibleHostIds(req)), running: svc.isRunning(), enabled, intervalHours, defaultHostId: hostPermissions.normalizeHostId(0) });
 }));
 
 router.post('/check', requireAuth, requireRole('admin'), writeable, asyncHandler(async (req, res) => {
@@ -58,7 +58,7 @@ router.post('/check', requireAuth, requireRole('admin'), writeable, asyncHandler
   const raw = req.body && req.body.hostId;
   if (raw !== undefined && raw !== null) {
     if (!Number.isInteger(raw) || raw < 0) return res.status(400).json({ error: 'hostId must be an integer >= 0' });
-    hostId = raw;
+    hostId = hostPermissions.normalizeHostId(raw); // 0 = default host; rows are stored under its real id
   }
   if (svc.isRunning()) return res.status(409).json({ error: 'An image update check is already running' });
   let summary;

@@ -685,9 +685,12 @@ function startAll() {
     const parsed = parseInt(settings.get('image_update_check_interval_hours', '6'), 10);
     const intervalHours = Math.min(168, Math.max(1, Number.isFinite(parsed) ? parsed : 6));
     if (Date.now() - _lastImageUpdateCheckAt < intervalHours * 3600e3) return;
+    // Measured from the start: ticks fire at a fixed minute, so stamping after
+    // the run would push every interval one tick late.
+    const startedAt = Date.now();
     try {
       await require('../services/image-update-check').checkAll();
-      _lastImageUpdateCheckAt = Date.now();
+      _lastImageUpdateCheckAt = startedAt;
     } catch (e) {
       if (e && e.code === 'ALREADY_RUNNING') return; // a manual check holds the lock
       throw e;

@@ -12,7 +12,7 @@ jest.mock('../middleware/auth', () => ({
 }));
 jest.mock('../services/audit', () => ({ log: jest.fn() }));
 jest.mock('../services/docker', () => ({ getActiveHosts: jest.fn() }));
-jest.mock('../services/host-permissions', () => ({ filterVisibleHosts: jest.fn() }));
+jest.mock('../services/host-permissions', () => ({ filterVisibleHosts: jest.fn(), normalizeHostId: jest.fn() }));
 jest.mock('../services/settings', () => ({ get: jest.fn(), set: jest.fn() }));
 jest.mock('../services/image-update-check', () => ({
   list: jest.fn(), summary: jest.fn(), isRunning: jest.fn(), checkAll: jest.fn(),
@@ -39,6 +39,7 @@ beforeEach(() => {
   asViewer();
   docker.getActiveHosts.mockReturnValue([{ id: 0 }, { id: 3 }, { id: 5 }]);
   hostPermissions.filterVisibleHosts.mockReturnValue([3]);
+  hostPermissions.normalizeHostId.mockImplementation(id => (id === 0 ? 3 : id));
   svc.isRunning.mockReturnValue(false);
   settings.get.mockImplementation((_k, fb) => fb);
 });
@@ -48,7 +49,7 @@ describe('read endpoints', () => {
     svc.list.mockReturnValue([{ id: 1 }]);
     const res = await request(app).get(`${base}?status=update_available`);
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ running: false, items: [{ id: 1 }] });
+    expect(res.body).toEqual({ running: false, items: [{ id: 1 }], defaultHostId: 3 });
     expect(hostPermissions.filterVisibleHosts).toHaveBeenCalledWith(2, false, expect.arrayContaining([0, 3, 5]));
     expect(svc.list).toHaveBeenCalledWith([3], { status: 'update_available' });
   });
@@ -58,7 +59,7 @@ describe('read endpoints', () => {
     const res = await request(app).get(`${base}/summary`);
     expect(res.status).toBe(200);
     expect(svc.summary).toHaveBeenCalledWith([3]);
-    expect(res.body).toMatchObject({ updates: 2, total: 9, running: false, enabled: true, intervalHours: 6 });
+    expect(res.body).toMatchObject({ updates: 2, total: 9, running: false, enabled: true, intervalHours: 6, defaultHostId: 3 });
   });
 });
 
@@ -79,12 +80,13 @@ describe('POST /check', () => {
     expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ action: 'image_update_check', targetId: 'fleet', userId: 1 }));
   });
 
-  it('accepts hostId 0', async () => {
+  it('normalizes hostId 0 to the default host real id', async () => {
     asAdmin();
     svc.checkAll.mockResolvedValue({ checked: 0, updates: 0, errors: 0, skipped: 0, durationMs: 1 });
     const res = await request(app).post(`${base}/check`).send({ hostId: 0 });
     expect(res.status).toBe(200);
-    expect(svc.checkAll).toHaveBeenCalledWith({ hostId: 0 });
+    expect(svc.checkAll).toHaveBeenCalledWith({ hostId: 3 });
+    expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ targetId: '3' }));
   });
 
   it('409 when already running (isRunning)', async () => {

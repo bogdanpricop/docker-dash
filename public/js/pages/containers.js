@@ -379,6 +379,10 @@ const ContainersPage = {
   },
 
   // Fleet-wide image update detection: one fetch, not per row. Failure -> no badges.
+  // Recreated containers carry a sha256 id as image; the real reference is in the label.
+  _updateRefOf(c) {
+    return /^sha256:[a-f0-9]{64}$/.test(c.image) ? (c.labels?.['com.docker-dash.image-reference'] || c.image) : c.image;
+  },
   _imageUpdates: new Set(),
   _imageUpdateInfo: {},
   async _loadImageUpdates() {
@@ -387,9 +391,13 @@ const ContainersPage = {
     let info = {};
     try {
       const res = await Api.get('/images/updates?status=update_available');
-      const hostId = Api.getHostId();
+      // Host 0 is the UI alias of the default host; rows live under its real id
+      // (legacy manual-check rows may still sit under 0).
+      const current = Api.getHostId();
+      const want = current === 0 ? (res.defaultHostId ?? 0) : current;
       for (const it of (res.items || [])) {
-        if (parseInt(it.host_id, 10) !== hostId) continue;
+        const rowHost = parseInt(it.host_id, 10);
+        if (rowHost !== want && !(current === 0 && rowHost === 0)) continue;
         refs.add(it.image_ref);
         info[it.image_ref] = it;
       }
@@ -661,7 +669,7 @@ const ContainersPage = {
     else if (this._stateFilter === 'stopped') containers = containers.filter(c => c.state !== 'running');
     else if (this._stateFilter === 'unhealthy') containers = containers.filter(c => (c.status || '').toLowerCase().includes('unhealthy'));
     else if (this._stateFilter === 'degraded') containers = containers.filter(c => ['restarting', 'dead'].includes(c.state) || /\(unhealthy\)/i.test(c.status || ''));
-    else if (this._stateFilter === 'updates') containers = containers.filter(c => this._imageUpdates?.has(c.image));
+    else if (this._stateFilter === 'updates') containers = containers.filter(c => this._imageUpdates?.has(this._updateRefOf(c)));
     else if (this._stateFilter === 'sandbox') containers = containers.filter(c => c.labels?.['docker-dash.sandbox'] === 'true');
     else if (this._stateFilter === 'other') containers = containers.filter(c => c.state !== 'running' && c.state !== 'exited');
     else if (this._stateFilter === 'attention') containers = containers.filter(c => _getScore(c) < 80);
@@ -1568,12 +1576,13 @@ const ContainersPage = {
 
     const isSelf = c.isSelf || false;
 
-    const hasUpdate = !!this._imageUpdates?.has(c.image);
+    const updateRef = this._updateRefOf(c);
+    const hasUpdate = !!this._imageUpdates?.has(updateRef);
     let updateBadge = '';
     if (hasUpdate) {
-      const u = this._imageUpdateInfo?.[c.image] || {};
+      const u = this._imageUpdateInfo?.[updateRef] || {};
       const short = d => String(d || '').replace(/^sha256:/, '').slice(0, 12);
-      const tip = `${c.image} — ${short(u.local_digest)} → ${short(u.remote_digest)}`;
+      const tip = `${updateRef} — ${short(u.local_digest)} → ${short(u.remote_digest)}`;
       updateBadge = `<span class="badge badge-warning" style="margin-left:4px" title="${Utils.escapeHtml(tip)}"><i class="fas fa-arrow-circle-up" style="margin-right:3px"></i>${Utils.escapeHtml(i18n.t('imageUpdates.badge'))}</span>`;
     }
 
@@ -1615,7 +1624,7 @@ const ContainersPage = {
               ? `<button class="action-btn" data-action="unpause" data-id="${c.id}" title="${i18n.t('common.unpause')}"><i class="fas fa-play"></i></button>`
               : `<button class="action-btn" data-action="start" data-id="${c.id}" title="${i18n.t('common.start')}"><i class="fas fa-play"></i></button>`
             }
-            ${hasUpdate && !isSelf ? `<button class="action-btn" data-action="safe-update" data-id="${c.id}" data-name="${Utils.escapeHtml(c.name)}" data-image="${Utils.escapeHtml(c.image)}" title="${Utils.escapeHtml(i18n.t('imageUpdates.actionTitle'))}"><i class="fas fa-arrow-circle-up"></i></button>` : ''}
+            ${hasUpdate && !isSelf ? `<button class="action-btn" data-action="safe-update" data-id="${c.id}" data-name="${Utils.escapeHtml(c.name)}" data-image="${Utils.escapeHtml(updateRef)}" title="${Utils.escapeHtml(i18n.t('imageUpdates.actionTitle'))}"><i class="fas fa-arrow-circle-up"></i></button>` : ''}
             <button class="action-btn danger" data-action="remove" data-id="${c.id}" data-name="${Utils.escapeHtml(c.name)}" data-state="${c.state}" title="${i18n.t('common.remove')}"><i class="fas fa-trash"></i></button>
           </div>
         </td>

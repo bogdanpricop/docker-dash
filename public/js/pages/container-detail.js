@@ -531,7 +531,9 @@ const ContainersPageDetail = {
         this._replacementNotice(result);
         Toast.success(`Safe update complete. Scan: ${result.scan?.critical || 0} critical, ${result.scan?.high || 0} high`);
         if (this._view === 'list') {
-          // Invoked from the list row action: refresh the list, there is no detail view
+          // Invoked from the list row action: refresh the list, there is no detail view.
+          // Drop the badge right away instead of waiting for the next scheduled check.
+          this._imageUpdates?.delete(image);
           await this._loadList();
           this._loadImageUpdates();
         } else {

@@ -17,24 +17,42 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const STATUSES = ['up_to_date', 'update_available', 'unknown', 'error'];
 const CONCURRENCY = 3;
 const RETRY_DELAY_MS = 2000;
+// Mutable on purpose: tests shrink these instead of waiting real seconds.
+const TIMEOUTS = { inspectMs: 10000, distributionMs: 20000 };
+const AUTHORITY = /^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::\d{1,5})?$/;
+const COMPONENT = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/;
 
 let _running = false;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Split "registry/repo:tag" into repo + tag (default latest). Null when malformed. */
+/**
+ * Split "registry/repo:tag[@sha256:...]" into a strictly validated repo + tag.
+ * References come from container labels (attacker-influenceable) and end up in
+ * an unencoded daemon URL path, so anything outside the Docker grammar is null.
+ * @returns {{repo:string, tag:string, canonical:string}|null}
+ */
 function parseReference(ref) {
   if (typeof ref !== 'string' || !ref || ref.length > 300 || /\s/.test(ref)) return null;
-  const noDigest = ref.split('@')[0];
+  if (/\.\.|[%?#`]/.test(ref)) return null;
+  const parts = ref.split('@');
+  if (parts.length > 2) return null;
+  if (parts.length === 2 && !DIGEST.test(parts[1])) return null;
+  const noDigest = parts[0];
   const slash = noDigest.lastIndexOf('/');
   const colon = noDigest.lastIndexOf(':');
   const hasTag = colon > slash;
   const repo = hasTag ? noDigest.slice(0, colon) : noDigest;
   const tag = hasTag ? noDigest.slice(colon + 1) : 'latest';
-  // Lenient on purpose: the authority may carry dots and a port (ghcr.io, host:5000).
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(repo) || repo.length > 255) return null;
-  if (!validTag(tag)) return null;
-  return { repo, tag };
+  if (!repo || repo.length > 255 || !validTag(tag)) return null;
+  const segments = repo.split('/');
+  let paths = segments;
+  if (segments.length > 1 && (/[.:]/.test(segments[0]) || segments[0] === 'localhost')) {
+    if (!AUTHORITY.test(segments[0])) return null;
+    paths = segments.slice(1);
+  }
+  if (!paths.length || !paths.every(p => COMPONENT.test(p))) return null;
+  return { repo, tag, canonical: repo + ':' + tag };
 }
 
 function registryAuthority(repo) {
@@ -58,6 +76,12 @@ function shortError(err) {
   return String((err && err.message) || err || 'unknown error').split('\n')[0].slice(0, 300);
 }
 
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label + ' timed out')), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function mapPool(items, limit, fn) {
   let next = 0;
   const worker = async () => { while (next < items.length) await fn(items[next++]); };
@@ -66,38 +90,53 @@ async function mapPool(items, limit, fn) {
 
 async function fetchRemote(docker, ref, auth) {
   const opts = auth ? { authconfig: auth } : {};
+  const call = () => withTimeout(docker.getImage(ref).distribution(opts), TIMEOUTS.distributionMs, 'registry lookup');
   try {
-    return await docker.getImage(ref).distribution(opts);
+    return await call();
   } catch (err) {
     if (err && err.statusCode === 429) {
       await sleep(RETRY_DELAY_MS);
-      return docker.getImage(ref).distribution(opts); // one retry only
+      return call(); // one retry only
     }
     throw err;
   }
 }
 
-/** Resolve one reference to { status, local, remote, error }. Never throws. */
-async function evaluate(docker, ref, parsed) {
+/**
+ * Resolve one reference to { status, local, remote, error }. Never throws.
+ * Compares the digests of the images the containers actually RUN (by image id)
+ * against the registry, not whatever the tag currently points at locally.
+ * @param {object} docker
+ * @param {{repo:string, tag:string, canonical:string}} parsed
+ * @param {Set<string>} imageIds image ids of the containers using this reference
+ * @param {(id:string)=>Promise<object>} inspectImage per-run cached inspect
+ */
+async function evaluate(docker, parsed, imageIds, inspectImage) {
   try {
-    const img = await docker.getImage(ref).inspect();
     const wanted = shortRepo(parsed.repo);
-    const match = (img.RepoDigests || []).find(d => shortRepo(d.split('@')[0]) === wanted);
-    const local = match ? match.split('@')[1] : null;
-    if (!local) return { status: 'unknown', local: null, remote: null, error: null }; // local build
+    const locals = [];
+    for (const id of imageIds) {
+      const img = await inspectImage(id);
+      for (const d of (img && img.RepoDigests) || []) {
+        const [repoPart, digest] = d.split('@');
+        if (shortRepo(repoPart) === wanted && DIGEST.test(digest || '') && !locals.includes(digest)) locals.push(digest);
+      }
+    }
+    if (!locals.length) return { status: 'unknown', local: null, remote: null, error: null }; // local build
     let auth = null;
-    try { auth = require('./registry').getAuthForImage(ref); } catch (err) { log.debug('registry auth lookup failed', err.message); }
+    try { auth = require('./registry').getAuthForImage(parsed.canonical); } catch (err) { log.debug('registry auth lookup failed', err.message); }
     let remote;
     try {
-      const dist = await fetchRemote(docker, ref, auth);
+      const dist = await fetchRemote(docker, parsed.canonical, auth);
       remote = dist && dist.Descriptor && dist.Descriptor.digest;
     } catch (err) {
       const noCreds = !auth && [401, 403].includes(err && err.statusCode);
-      return { status: 'error', local, remote: null,
+      return { status: 'error', local: locals[0], remote: null,
         error: noCreds ? `no credentials for registry ${registryAuthority(parsed.repo)}` : shortError(err) };
     }
-    if (!DIGEST.test(remote || '')) return { status: 'error', local, remote: null, error: 'Registry did not provide a digest' };
-    return { status: remote === local ? 'up_to_date' : 'update_available', local, remote, error: null };
+    if (!DIGEST.test(remote || '')) return { status: 'error', local: locals[0], remote: null, error: 'Registry did not provide a digest' };
+    const differing = locals.find(d => d !== remote);
+    return { status: differing ? 'update_available' : 'up_to_date', local: differing || locals[0], remote, error: null };
   } catch (err) {
     return { status: 'error', local: null, remote: null, error: shortError(err) };
   }
@@ -136,11 +175,16 @@ class ImageUpdateCheck {
       const toNotify = [];
       for (const host of hosts) {
         try {
-          await this._checkHost(dockerService, host.id, ignore, summary, toNotify);
+          await this._checkHost(dockerService, host, ignore, summary, toNotify);
         } catch (err) {
           summary.errors++;
           log.warn('image update check failed for host', { hostId: host.id, error: err.message });
         }
+      }
+      if (hostId == null && hosts.length) {
+        // Rows of hosts that no longer exist; hosts that merely errored this run are kept.
+        const ids = hosts.map(h => h.id);
+        getDb().prepare(`DELETE FROM image_update_status WHERE host_id NOT IN (${ids.map(() => '?').join(',')})`).run(...ids);
       }
       if (notify && toNotify.length) await this._notify(toNotify);
     } finally {
@@ -150,23 +194,31 @@ class ImageUpdateCheck {
     return summary;
   }
 
-  async _checkHost(dockerService, hostId, ignore, summary, toNotify) {
+  async _checkHost(dockerService, host, ignore, summary, toNotify) {
+    const hostId = host.id;
     const db = getDb();
     const docker = dockerService.getDocker(hostId);
     const containers = await docker.listContainers({ all: true });
-    const refs = new Set();
+    const refs = new Map(); // reference -> Set of image ids the containers run
     const pinned = new Set();
     for (const c of containers) {
       if (c.Labels && c.Labels[IGNORE_LABEL] === 'true') { summary.skipped++; continue; }
       const ref = imageReference({ Config: { Image: c.Image, Labels: c.Labels } });
       if (!ref) continue;
       if (ignore.has(ref)) { summary.skipped++; continue; }
-      (SHA_REF.test(ref) ? pinned : refs).add(ref);
+      if (SHA_REF.test(ref)) { pinned.add(ref); continue; }
+      if (!refs.has(ref)) refs.set(ref, new Set());
+      if (c.ImageID) refs.get(ref).add(c.ImageID);
     }
+    const inspects = new Map();
+    const inspectImage = id => {
+      if (!inspects.has(id)) inspects.set(id, withTimeout(docker.getImage(id).inspect(), TIMEOUTS.inspectMs, 'image inspect'));
+      return inspects.get(id);
+    };
     // The listing succeeded, so rows for references no longer in use on this
     // host (removed containers, or images newly ignored) are stale: without
     // this, their badges and dashboard counts would stick forever.
-    const seen = [...refs, ...pinned];
+    const seen = [...refs.keys(), ...pinned];
     if (seen.length) {
       db.prepare(`DELETE FROM image_update_status WHERE host_id = ? AND image_ref NOT IN (${seen.map(() => '?').join(',')})`)
         .run(hostId, ...seen);
@@ -177,10 +229,10 @@ class ImageUpdateCheck {
       upsert(db, hostId, ref, { status: 'unknown', local: null, remote: null, error: null }, new Date().toISOString());
       summary.skipped++;
     }
-    await mapPool([...refs], CONCURRENCY, async ref => {
+    await mapPool([...refs.keys()], CONCURRENCY, async ref => {
       const parsed = parseReference(ref);
       const prev = db.prepare('SELECT * FROM image_update_status WHERE host_id = ? AND image_ref = ?').get(hostId, ref);
-      const r = parsed ? await evaluate(docker, ref, parsed)
+      const r = parsed ? await evaluate(docker, parsed, refs.get(ref), inspectImage)
         : { status: 'unknown', local: null, remote: null, error: null };
       upsert(db, hostId, ref, r, new Date().toISOString());
       if (r.status === 'error') summary.errors++; else if (r.status === 'unknown') { summary.skipped++; return; }
@@ -193,25 +245,21 @@ class ImageUpdateCheck {
       if (baseline) {
         db.prepare('UPDATE image_update_status SET notified_digest = ? WHERE host_id = ? AND image_ref = ?').run(r.remote, hostId, ref);
       } else if (r.status === 'update_available' && prev.notified_digest !== r.remote) {
-        toNotify.push({ hostId, ref, remote: r.remote });
+        toNotify.push({ hostId, hostName: host.name || `host ${hostId}`, ref, remote: r.remote });
       }
     });
   }
 
   async _notify(items) {
-    const list = items.slice(0, 10).map(i => `• \`${i.ref}\` (host ${i.hostId})`);
+    const list = items.slice(0, 10).map(i => `• ${i.ref} (${i.hostName})`);
     if (items.length > 10) list.push(`• …and ${items.length - 10} more`);
-    try {
-      await require('./notificationChannels').sendToAll({
-        title: '⬆️ Image updates available',
-        text: `${items.length} image ${items.length === 1 ? 'update' : 'updates'} available:\n${list.join('\n')}`,
-        severity: 'info',
-        event: 'image_update_available',
-      });
-    } catch (err) {
-      log.warn('image update notification failed', err.message);
-      return; // leave notified_digest untouched so the next run retries
-    }
+    await require('./notificationChannels').sendToAll({
+      title: '⬆️ Image updates available',
+      text: `${items.length} image ${items.length === 1 ? 'update' : 'updates'} available:\n${list.join('\n')}`,
+      severity: 'info',
+      event: 'image_update_available',
+    });
+    // sendToAll never rejects: per-channel failures are logged by the channel service.
     const stmt = getDb().prepare('UPDATE image_update_status SET notified_digest = ? WHERE host_id = ? AND image_ref = ?');
     for (const i of items) stmt.run(i.remote, i.hostId, i.ref);
   }
@@ -262,3 +310,4 @@ const service = new ImageUpdateCheck();
 module.exports = service;
 module.exports.parseReference = parseReference;
 module.exports.STATUSES = STATUSES;
+module.exports.TIMEOUTS = TIMEOUTS;
