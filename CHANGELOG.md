@@ -4,6 +4,29 @@ All notable changes to Docker Dash are documented here.
 
 ## [Unreleased]
 
+- Reverse Proxy Visibility P1 (read-only): a new Networking page detects
+  Traefik instances (v2+v3, custom images — detection scores the command
+  flags, not the image name) and correlates router → service → upstream →
+  container → network. The "502 with a green healthcheck" incident (a
+  recreated container that lost the proxy network) becomes a critical
+  `upstream_unreachable_network` finding naming the container and networks,
+  auto-resolved on the next scan after reconnection. Also detects ambiguous
+  shared aliases on the proxy network (the `http://app:3000` ×12-containers
+  case), missing/unresolvable upstreams, dangling routers, and posture issues
+  (API published without auth, `exposedByDefault`, staging resolver,
+  non-persistent or over-permissive `acme.json`, TRAEFIK DEFAULT CERT served).
+- Certificate inventory with provenance: host-side SNI probe (the cert Traefik
+  actually serves), `acme.json` (opt-in per instance, admin-only, audited;
+  private keys stripped in memory, never persisted/logged/returned — enforced
+  by an anti-leak test), and static file-provider certificates (`certFile`
+  only, `keyFile` never read). "Days remaining" + "served" columns.
+- Container Detail gains a "Proxy exposure" badge (works for file-provider
+  routed containers that have no `traefik.*` labels). New audit actions:
+  `reverse_proxy_detect`, `reverse_proxy_scan`, `reverse_proxy_settings_update`,
+  `reverse_proxy_finding_ack`. API under `/api/reverse-proxy` is host-visibility
+  filtered; all collection is read-only toward Docker/Traefik (fixed exec
+  commands with an API path allowlist; 5 MiB/5 s caps on every read).
+
 ## [8.96.56] - 2026-12-13 — Security audit remediation
 
 - Close every confirmed finding of the 2026-12 external security audit
