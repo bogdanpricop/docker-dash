@@ -109,6 +109,18 @@ function correlate({ instance, model, containers, probeResults = [], acmeResolve
   const services = Array.isArray(model?.services) ? model.services : [];
   const servicesByName = new Map(services.map(s => [s.name, s]));
 
+  // References may carry a provider suffix the stored name lacks (or the
+  // reverse): `service=foo@file` refers to the file-provider service `foo`.
+  const stripProvider = name => {
+    const at = String(name).indexOf('@');
+    return at === -1 ? String(name) : String(name).slice(0, at);
+  };
+  const servicesByBareName = new Map(services.map(s => [stripProvider(s.name), s]));
+  const lookupService = name => servicesByName.get(name) || servicesByBareName.get(stripProvider(name)) || null;
+  // Traefik's own built-in services (api@internal, noop@internal, …) have no
+  // servers by design — they are never dangling.
+  const isInternalService = name => /@internal$/i.test(String(name));
+
   // Which aliases are actually referenced by an upstream URL (raises the
   // ambiguous-alias severity from warning to critical).
   const referencedHostnames = new Set();
@@ -250,10 +262,12 @@ function correlate({ instance, model, containers, probeResults = [], acmeResolve
   const chains = [];
   for (const router of routers) {
     const serviceName = router.service || null;
-    const service = serviceName ? servicesByName.get(serviceName) : null;
+    const service = serviceName && !isInternalService(serviceName) ? lookupService(serviceName) : null;
     let upstreams = [];
     let state = 'ok';
-    if (!service) {
+    if (serviceName && isInternalService(serviceName)) {
+      // api@internal, dashboard@internal, noop@internal … — nothing to check.
+    } else if (!service) {
       add('router_dangling', 'warning', `router:${router.name}`, {
         router: router.name, reason: 'service_not_found', service: serviceName,
       });
@@ -271,9 +285,15 @@ function correlate({ instance, model, containers, probeResults = [], acmeResolve
   }
 
   // Services referenced by no router still get evaluated (their findings matter).
-  const routedServices = new Set(routers.map(r => r.service).filter(Boolean));
+  const routedServices = new Set();
+  for (const r of routers) {
+    if (!r.service) continue;
+    routedServices.add(r.service);
+    routedServices.add(stripProvider(r.service));
+  }
   for (const service of services) {
-    if (!routedServices.has(service.name)) evaluateService(service);
+    if (isInternalService(service.name)) continue;
+    if (!routedServices.has(service.name) && !routedServices.has(stripProvider(service.name))) evaluateService(service);
   }
 
   // ── Ambiguous aliases on the proxy networks (the VPS 2026-08 incident) ───

@@ -144,6 +144,11 @@ function parseTraefikLabels(containers, { exposedByDefault = true } = {}) {
     const enable = labels['traefik.enable'];
     const participates = enable === 'true' || (exposedByDefault && enable !== 'false');
     if (!participates) continue;
+    // Traefik's docker provider only ever routes RUNNING containers. A stopped
+    // container with no traefik.* labels would otherwise yield a false-critical
+    // implicit router; one with explicit labels stays (that 404 is real).
+    const hasTraefikLabels = Object.keys(labels).some(k => k.startsWith('traefik.'));
+    if (!hasTraefikLabels && typeof c.state === 'string' && c.state !== 'running') continue;
 
     const rMap = new Map(); // `${proto}:${name}` -> fields
     const sMap = new Map();
@@ -324,57 +329,57 @@ function stripProvider(name) {
 }
 
 function mergeApi(model, raw) {
-  const data = redactDeep(raw); // BEFORE anything is merged
-  if (!isObject(data)) return;
+  if (!isObject(raw)) return;
 
   const find = (list, apiName) => list.find(x => x.name === apiName)
     || list.find(x => stripProvider(x.name) === stripProvider(apiName));
 
-  if (isObject(data.routers)) {
-    for (const [name, r] of Object.entries(data.routers).slice(0, MAX_ITEMS)) {
-      if (!isObject(r)) continue;
-      const status = typeof r.status === 'string' ? r.status : null;
-      let errors = null;
-      if (Array.isArray(r.error)) errors = r.error.filter(e => typeof e === 'string').map(e => e.slice(0, 500)).slice(0, 20);
-      else if (typeof r.error === 'string') errors = [r.error.slice(0, 500)];
-      const existing = find(model.routers, name);
-      if (existing) {
-        existing.status = status;
-        existing.errors = errors;
-      } else {
-        model.routers.push(makeRouter({
-          name: cap(name),
-          rule: r.rule,
-          service: typeof r.service === 'string' ? cap(r.service) : null,
-          entryPoints: entryPointsOf(r.entryPoints ?? r.entrypoints),
-          tls: tlsOf(r.tls),
-          source: 'api',
-          status,
-          errors,
-        }));
-      }
+  // Redact each entry's VALUE only, never the name-map keys: router/service/
+  // middleware names are user-chosen (authelia, keycloak, oauth2-proxy…) and
+  // matching them against the secret-key regex would silently drop the entry.
+  const entriesOf = section => (isObject(section)
+    ? Object.entries(section).slice(0, MAX_ITEMS).map(([name, value]) => [name, redactDeep(value)])
+    : []);
+
+  for (const [name, r] of entriesOf(raw.routers)) {
+    if (!isObject(r)) continue;
+    const status = typeof r.status === 'string' ? r.status : null;
+    let errors = null;
+    if (Array.isArray(r.error)) errors = r.error.filter(e => typeof e === 'string').map(e => e.slice(0, 500)).slice(0, 20);
+    else if (typeof r.error === 'string') errors = [r.error.slice(0, 500)];
+    const existing = find(model.routers, name);
+    if (existing) {
+      existing.status = status;
+      existing.errors = errors;
+    } else {
+      model.routers.push(makeRouter({
+        name: cap(name),
+        rule: r.rule,
+        service: typeof r.service === 'string' ? cap(r.service) : null,
+        entryPoints: entryPointsOf(r.entryPoints ?? r.entrypoints),
+        tls: tlsOf(r.tls),
+        source: 'api',
+        status,
+        errors,
+      }));
     }
   }
-  if (isObject(data.services)) {
-    for (const [name, s] of Object.entries(data.services).slice(0, MAX_ITEMS)) {
-      if (find(model.services, name)) continue;
-      const lb = isObject(s) ? s.loadBalancer : null;
-      const servers = [];
-      if (isObject(lb) && Array.isArray(lb.servers)) {
-        for (const sv of lb.servers.slice(0, 100)) {
-          const url = sanitizeUrl(isObject(sv) ? (sv.url ?? sv.address) : null);
-          if (url) servers.push({ url });
-        }
+  for (const [name, s] of entriesOf(raw.services)) {
+    if (find(model.services, name)) continue;
+    const lb = isObject(s) ? s.loadBalancer : null;
+    const servers = [];
+    if (isObject(lb) && Array.isArray(lb.servers)) {
+      for (const sv of lb.servers.slice(0, 100)) {
+        const url = sanitizeUrl(isObject(sv) ? (sv.url ?? sv.address) : null);
+        if (url) servers.push({ url });
       }
-      model.services.push({ name: cap(name), source: 'api', servers, port: null, containerId: null, containerName: null });
     }
+    model.services.push({ name: cap(name), source: 'api', servers, port: null, containerId: null, containerName: null });
   }
-  if (isObject(data.middlewares)) {
-    for (const [name, m] of Object.entries(data.middlewares).slice(0, MAX_ITEMS)) {
-      if (find(model.middlewares, name)) continue;
-      const type = isObject(m) && typeof m.type === 'string' ? cap(m.type) : null;
-      model.middlewares.push({ name: cap(name), type, source: 'api' });
-    }
+  for (const [name, m] of entriesOf(raw.middlewares)) {
+    if (find(model.middlewares, name)) continue;
+    const type = isObject(m) && typeof m.type === 'string' ? cap(m.type) : null;
+    model.middlewares.push({ name: cap(name), type, source: 'api' });
   }
 }
 

@@ -226,6 +226,40 @@ describe('correlate — dangling routers and services', () => {
     expect(kinds(result)).toContain('upstream_missing');
   });
 
+  it('@internal services are never dangling (secure-dashboard setup)', () => {
+    const model = {
+      routers: [
+        { name: 'dashboard', rule: 'Host(`traefik.x.io`)', hosts: ['traefik.x.io'], service: 'api@internal', source: 'labels' },
+        { name: 'redirect', rule: 'Host(`x.io`)', hosts: ['x.io'], service: 'noop@internal', source: 'file' },
+      ],
+      // The API merge adds the built-in with zero servers — still not a finding.
+      services: [{ name: 'api@internal', source: 'api', servers: [], containerId: null }],
+      middlewares: [],
+    };
+    const result = correlate({ instance: TRAEFIK, model, containers: [] });
+    expect(byKind(result, 'router_dangling')).toHaveLength(0);
+    expect(result.chains.map(c => c.state)).toEqual(['ok', 'ok']);
+  });
+
+  it('provider-suffixed references resolve to the bare stored name (and back)', () => {
+    const model = {
+      routers: [
+        { name: 'r1', rule: 'Host(`a.b`)', hosts: ['a.b'], service: 'web@file', source: 'file' },
+        { name: 'r2', rule: 'Host(`c.d`)', hosts: ['c.d'], service: 'plain', source: 'file' },
+      ],
+      services: [
+        { name: 'web', source: 'file', servers: [{ url: 'http://172.19.0.9:80' }], containerId: null },
+        { name: 'plain@file', source: 'api', servers: [{ url: 'http://172.19.0.9:81' }], containerId: null },
+      ],
+      middlewares: [],
+    };
+    const result = correlate({
+      instance: TRAEFIK, model,
+      containers: [{ id: 'c9', name: 'web', state: 'running', networks: { proxy_default: { ipAddress: '172.19.0.9', aliases: [] } } }],
+    });
+    expect(byKind(result, 'router_dangling')).toHaveLength(0);
+  });
+
   it('flags an invalid upstream URL as unresolvable', () => {
     const model = {
       routers: [],

@@ -158,6 +158,17 @@ describe('docker labels', () => {
     expect(out.routers[0]).toMatchObject({ containerName: 'bare', enabledByDefault: true, rule: null, hosts: null });
   });
 
+  test('stopped containers: skipped when unlabeled, kept when explicitly labeled', () => {
+    const stoppedBare = { id: 'c6', name: 'backup-job', networks: [], labels: {}, state: 'exited' };
+    const stoppedLabeled = {
+      id: 'c7', name: 'web-down', networks: [], state: 'exited',
+      labels: { 'traefik.enable': 'true', 'traefik.http.routers.webdown.rule': 'Host(`down.io`)' },
+    };
+    const out = parseTraefikLabels([stoppedBare, stoppedLabeled, bare], { exposedByDefault: true });
+    // Traefik never routes stopped containers: no implicit router for c6.
+    expect(out.routers.map(r => r.containerName)).toEqual(['web-down', 'bare']);
+  });
+
   test('router without service label gets an implicit service', () => {
     const out = parseTraefikLabels([{
       id: 'c4', name: 'x', labels: { 'traefik.enable': 'true', 'traefik.http.routers.r.rule': 'Host(`r.io`)', 'traefik.http.routers.r.tls': 'true' },
@@ -236,6 +247,18 @@ describe('API enrichment', () => {
     expect(model.routers.filter(r => r.name.startsWith('whoami'))).toHaveLength(1);
     expect(model.middlewares).toContainEqual({ name: 'office@file', type: 'basicauth', source: 'api' });
     expect(JSON.stringify(model)).not.toContain('APISECRET');
+  });
+
+  test('secret-looking NAMES survive: only entry values are redacted', async () => {
+    const apiFetcher = async () => ({
+      routers: { 'authelia@docker': { rule: 'Host(`auth.example.com`)', service: 'authelia@docker', status: 'enabled' } },
+      services: { 'authelia@docker': { loadBalancer: { servers: [{ url: 'http://172.19.0.9:9091' }] } } },
+      middlewares: { 'keycloak-auth@file': { type: 'forwardauth', forwardAuth: { address: 'http://keycloak:8080' } } },
+    });
+    const model = await collectRoutingModel({ hostId: 0, instance: apiInstance }, { listContainers: async () => [], apiFetcher });
+    expect(model.routers.find(r => r.name === 'authelia@docker')).toMatchObject({ source: 'api', status: 'enabled' });
+    expect(model.services.find(s => s.name === 'authelia@docker')?.servers).toEqual([{ url: 'http://172.19.0.9:9091' }]);
+    expect(model.middlewares).toContainEqual({ name: 'keycloak-auth@file', type: 'forwardauth', source: 'api' });
   });
 
   test('a throwing fetcher marks api partial and keeps the rest', async () => {
