@@ -672,6 +672,28 @@ function startAll() {
     return require('../services/update-check').refresh();
   })));
 
+  // v8.98.0 — Fleet image-update check. Hourly gate tick on the leader; the
+  // real cadence is the runtime setting image_update_check_interval_hours
+  // (default 6, clamped 1..168) and image_update_check_enabled=false skips
+  // after a cheap settings read. The clock starts at registration: restart
+  // != recheck (avoids hammering registries on every boot); a manual
+  // POST /check exists for impatience.
+  let _lastImageUpdateCheckAt = Date.now();
+  jobs.push(cron.schedule('43 * * * *', _m('image-update-check', async () => {
+    const settings = require('../services/settings');
+    if (settings.get('image_update_check_enabled', 'true') === 'false') return;
+    const parsed = parseInt(settings.get('image_update_check_interval_hours', '6'), 10);
+    const intervalHours = Math.min(168, Math.max(1, Number.isFinite(parsed) ? parsed : 6));
+    if (Date.now() - _lastImageUpdateCheckAt < intervalHours * 3600e3) return;
+    try {
+      await require('../services/image-update-check').checkAll();
+      _lastImageUpdateCheckAt = Date.now();
+    } catch (e) {
+      if (e && e.code === 'ALREADY_RUNNING') return; // a manual check holds the lock
+      throw e;
+    }
+  })));
+
   // v8.7.25 — kickstart leader election immediately at boot. Without
   // this, the cluster module's lazy-init pattern (election loop starts
   // on the first isLeader() call) means HA mode waits up to ~10s for
