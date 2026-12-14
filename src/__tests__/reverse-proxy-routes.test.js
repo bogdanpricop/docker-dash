@@ -142,6 +142,40 @@ describe('routes — RBAC and host visibility', () => {
     expect(db.prepare("SELECT COUNT(*) n FROM audit_log WHERE action = 'reverse_proxy_finding_ack'").get().n).toBe(1);
   });
 
+  it('an operator with only a VIEW grant cannot trigger exec paths (scan/detect/ack)', async () => {
+    await authService.createUser({ username: 'rp-op-view', email: null, password: 'RpOpView123!!', role: 'operator' });
+    const token = await login('rp-op-view', 'RpOpView123!!');
+    const user = db.prepare("SELECT id FROM users WHERE username = 'rp-op-view'").get();
+    hostPermissions.grant({ hostId: 1, userId: user.id, permission: 'view' }, null);
+    // Reads are fine…
+    expect((await request(app).get(`/api/reverse-proxy/instances/${instanceId}`).set(as(token))).status).toBe(200);
+    // …but anything that runs commands on the host needs an operate grant.
+    const scan = await request(app).post(`/api/reverse-proxy/instances/${instanceId}/scan`).set(as(token));
+    expect(scan.status).toBe(403);
+    expect(scan.body.code).toBe('HOST_ACCESS_DENIED');
+    expect((await request(app).post('/api/reverse-proxy/hosts/1/detect').set(as(token))).status).toBe(403);
+    const finding = db.prepare('SELECT id FROM rp_findings ORDER BY id DESC').get();
+    expect((await request(app).post(`/api/reverse-proxy/findings/${finding.id}/acknowledge`).set(as(token))).status).toBe(403);
+  });
+
+  it('staticConfig is returned to admins only', async () => {
+    db.prepare('UPDATE rp_instances SET static_config_json = ? WHERE id = ?')
+      .run(JSON.stringify({ api: { insecure: true }, entrypoints: { web: { address: ':80' } } }), instanceId);
+    const admin = await request(app).get(`/api/reverse-proxy/instances/${instanceId}`).set(as(adminToken));
+    expect(admin.body.staticConfig).toMatchObject({ api: { insecure: true } });
+    const viewer = await request(app).get(`/api/reverse-proxy/instances/${instanceId}`).set(as(viewerToken));
+    expect(viewer.status).toBe(200);
+    expect(viewer.body.staticConfig).toBeNull();
+    const list = await request(app).get('/api/reverse-proxy/instances').set(as(viewerToken));
+    expect(list.body.instances.find(i => i.id === instanceId).staticConfig).toBeNull();
+  });
+
+  it('a scan already in progress answers 409', async () => {
+    jest.spyOn(reverseProxy, 'scanInstance').mockResolvedValue({ ok: false, error: 'scan_in_progress' });
+    const res = await request(app).post(`/api/reverse-proxy/instances/${instanceId}/scan`).set(as(operatorToken));
+    expect(res.status).toBe(409);
+  });
+
   it('validates ids and host_id as integers', async () => {
     expect((await request(app).get('/api/reverse-proxy/instances?host_id=abc').set(as(adminToken))).status).toBe(400);
     expect((await request(app).get('/api/reverse-proxy/instances/drop-tables').set(as(adminToken))).status).toBe(404);

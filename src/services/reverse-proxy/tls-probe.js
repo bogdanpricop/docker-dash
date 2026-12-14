@@ -173,7 +173,10 @@ async function probeInstance({ hostId, instance, hostnames, port = 443 }, deps =
     } else {
       let docker = deps.docker || null;
       let image = null;
-      const network = instance.networks?.[0];
+      // Never attach the helper to the host namespace or another container's stack.
+      const network = (instance.networks || []).find(
+        n => typeof n === 'string' && n !== '' && !/^(host|none)$|^container:/i.test(n),
+      ) || null;
       const name = instance.containerName;
       try {
         if (!docker && !deps._runEphemeral) docker = dockerService.getDocker(hostId);

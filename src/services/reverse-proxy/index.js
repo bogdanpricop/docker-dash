@@ -13,6 +13,13 @@ const log = require('../../utils/logger')('reverse-proxy');
 
 const INSPECT_CONCURRENCY = 8;
 const MAX_FILE_PROVIDER_CERTS = 50;
+// Upper bound on SNI probes per scan: beyond this, helper-container churn on
+// openssl-less Traefik images would run for hours.
+const MAX_PROBE_HOSTNAMES = 200;
+
+// One scan at a time per instance: concurrent scans would each spawn their own
+// probe/helper containers on the host.
+const activeScans = new Set();
 
 function defaultDeps() {
   return {
@@ -247,6 +254,8 @@ async function scanInstance(hostId, instanceId, deps = defaultDeps()) {
   const db = getDb();
   const row = db.prepare('SELECT * FROM rp_instances WHERE id = ? AND host_id = ?').get(instanceId, hostId);
   if (!row) throw Object.assign(new Error('Instance not found'), { status: 404 });
+  if (activeScans.has(row.id)) return { ok: false, error: 'scan_in_progress' };
+  activeScans.add(row.id);
   const now = new Date().toISOString();
 
   try {
@@ -276,7 +285,8 @@ async function scanInstance(hostId, instanceId, deps = defaultDeps()) {
     const containers = inspects.map(toCorrelationContainer);
 
     // 3. Effectively-served certificates (SNI probe from the host).
-    const hostnames = [...new Set((model.routers || []).flatMap(r => Array.isArray(r.hosts) ? r.hosts : []))];
+    const hostnames = [...new Set((model.routers || []).flatMap(r => Array.isArray(r.hosts) ? r.hosts : []))]
+      .slice(0, MAX_PROBE_HOSTNAMES);
     let probeResults = [];
     if (hostnames.length > 0) {
       try {
@@ -386,6 +396,8 @@ async function scanInstance(hostId, instanceId, deps = defaultDeps()) {
     db.prepare('UPDATE rp_instances SET last_scan_at = ?, last_error = ? WHERE id = ?')
       .run(now, String(error.message || 'scan failed').slice(0, 300), row.id);
     throw error;
+  } finally {
+    activeScans.delete(row.id);
   }
 }
 

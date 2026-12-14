@@ -238,6 +238,30 @@ describe('redact — nothing secret survives', () => {
     expect(JSON.stringify(out)).toContain(REDACTED);
   });
 
+  it('redacts EAB/HMAC keys and credential-bearing URLs by value', () => {
+    const redacted = redactDeep({
+      certificatesresolvers: { le: { acme: { eab: { kid: 'kid-1', hmacencoded: 'hmac-secret-1' } } } },
+      providers: { http: { endpoint: 'https://user:pw-secret-2@config.example.com/dynamic' } },
+    });
+    const serialized = JSON.stringify(redacted);
+    expect(serialized).not.toContain('hmac-secret-1');
+    expect(serialized).not.toContain('pw-secret-2');
+    // 'eab' itself is a secret-family key, so the whole EAB subtree is cut.
+    expect(redacted.certificatesresolvers.le.acme.eab).toBe(REDACTED);
+    expect(redacted.providers.http.endpoint).toBe(REDACTED);
+    // URLs without userinfo survive untouched.
+    expect(redactDeep({ endpoint: 'https://config.example.com/dynamic' }).endpoint)
+      .toBe('https://config.example.com/dynamic');
+  });
+
+  it('never copies __proto__/constructor/prototype keys', () => {
+    const hostile = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"x":1},"safe":"ok"}');
+    const out = redactDeep(hostile);
+    expect(out.safe).toBe('ok');
+    expect(Object.keys(out)).toEqual(['safe']);
+    expect({}.polluted).toBeUndefined();
+  });
+
   it('does not import any I/O module (pure on fixtures)', () => {
     const fs = require('fs');
     const path = require('path');
@@ -245,6 +269,38 @@ describe('redact — nothing secret survives', () => {
       const source = fs.readFileSync(path.join(__dirname, '..', 'services', 'reverse-proxy', file), 'utf8');
       expect(source).not.toMatch(/require\(['"](fs|child_process|net|http|https|dockerode)['"]\)/);
     }
+  });
+});
+
+describe('prototype-pollution guard (untrusted CLI flags and config keys)', () => {
+  it('a container command line cannot pollute Object.prototype through parseCliFlags', () => {
+    const config = parseCliFlags([
+      '--providers.docker=true',
+      '--entrypoints.web.address=:80',
+      '--__proto__.shell=/bin/sh',
+      '--constructor.prototype.polluted=true',
+      '--providers.__proto__.evil=1',
+    ]);
+    expect({}.shell).toBeUndefined();
+    expect({}.polluted).toBeUndefined();
+    expect({}.evil).toBeUndefined();
+    expect(Object.prototype.shell).toBeUndefined();
+    // Legitimate flags still parse.
+    expect(config.providers.docker).toBe(true);
+    expect(config.entrypoints.web.address).toBe(':80');
+  });
+
+  it('TRAEFIK_ env vars cannot pollute Object.prototype through parseEnvConfig', () => {
+    parseEnvConfig(['TRAEFIK___PROTO___SHELL=/bin/sh', 'TRAEFIK_API_INSECURE=true']);
+    expect({}.shell).toBeUndefined();
+    expect(Object.prototype.shell).toBeUndefined();
+  });
+
+  it('hostile YAML keys are dropped by the static-config parser', () => {
+    const parsed = parseStaticConfigFile('"__proto__":\n  polluted: true\napi:\n  insecure: true\n', 'traefik.yml');
+    expect({}.polluted).toBeUndefined();
+    expect(parsed && parsed.api && parsed.api.insecure).toBe(true);
+    expect(parsed.__proto__).toBe(Object.prototype); // not an own key
   });
 });
 

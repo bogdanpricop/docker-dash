@@ -89,14 +89,19 @@ function scoreContainer(inspect) {
   return { score, signals };
 }
 
+// Flags and config keys come from untrusted container command lines: these
+// segments would walk or overwrite Object.prototype instead of plain data.
+const FORBIDDEN_KEY_RE = /^(__proto__|constructor|prototype)$/;
+
 /** Set a value at a dotted lowercase path inside a nested plain object. */
 function setPath(target, dottedKey, value) {
   const parts = String(dottedKey).toLowerCase().split('.').filter(Boolean);
-  if (parts.length === 0) return;
+  if (parts.length === 0 || parts.some(p => FORBIDDEN_KEY_RE.test(p))) return;
   let node = target;
   for (let i = 0; i < parts.length - 1; i++) {
     const part = parts[i];
-    if (typeof node[part] !== 'object' || node[part] === null || Array.isArray(node[part])) {
+    const existing = Object.prototype.hasOwnProperty.call(node, part) ? node[part] : undefined;
+    if (typeof existing !== 'object' || existing === null || Array.isArray(existing)) {
       node[part] = {};
     }
     node = node[part];
@@ -147,7 +152,11 @@ function lowercaseKeys(value, depth = 0) {
   if (depth > 12 || Array.isArray(value)) return value;
   if (value && typeof value === 'object') {
     const out = {};
-    for (const [key, val] of Object.entries(value)) out[String(key).toLowerCase()] = lowercaseKeys(val, depth + 1);
+    for (const [key, val] of Object.entries(value)) {
+      const lower = String(key).toLowerCase();
+      if (FORBIDDEN_KEY_RE.test(lower)) continue;
+      out[lower] = lowercaseKeys(val, depth + 1);
+    }
     return out;
   }
   return value;

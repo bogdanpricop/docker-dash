@@ -44,7 +44,7 @@ function visibleInstance(req, instanceId) {
   return visibleHostIds(req, [row.host_id]).has(row.host_id) ? row : null;
 }
 
-function publicInstance(row) {
+function publicInstance(row, { includeStaticConfig = false } = {}) {
   const db = getDb();
   const findings = db.prepare(`SELECT severity, COUNT(*) n FROM rp_findings
     WHERE instance_id = ? AND resolved_at IS NULL GROUP BY severity`).all(row.id);
@@ -58,7 +58,9 @@ function publicInstance(row) {
     flavor: row.flavor,
     version: row.version,
     providers: parseJson(row.providers_json, null),
-    staticConfig: parseJson(row.static_config_json, null),
+    // Even redacted, the raw static config is an attack map (ports, mounts,
+    // resolver details) — admins only.
+    staticConfig: includeStaticConfig ? parseJson(row.static_config_json, null) : null,
     networks: parseJson(row.networks_json, []),
     apiAccessMethod: row.api_access_method,
     apiPort: row.api_port,
@@ -84,13 +86,14 @@ router.get('/instances', requireAuth, asyncHandler(async (req, res) => {
     rows = rows.filter(r => r.host_id === normalized);
   }
   const visible = visibleHostIds(req, [...new Set(rows.map(r => r.host_id))]);
-  res.json({ instances: rows.filter(r => visible.has(r.host_id)).map(publicInstance) });
+  const opts = { includeStaticConfig: isAdmin(req) };
+  res.json({ instances: rows.filter(r => visible.has(r.host_id)).map(r => publicInstance(r, opts)) });
 }));
 
 router.get('/instances/:id', requireAuth, asyncHandler(async (req, res) => {
   const row = visibleInstance(req, req.params.id);
   if (!row) return res.status(404).json({ error: 'Instance not found' });
-  res.json(publicInstance(row));
+  res.json(publicInstance(row, { includeStaticConfig: isAdmin(req) }));
 }));
 
 router.get('/instances/:id/routers', requireAuth, asyncHandler(async (req, res) => {
@@ -134,6 +137,20 @@ router.get('/instances/:id/findings', requireAuth, asyncHandler(async (req, res)
   });
 }));
 
+/**
+ * Per-host authorization for the exec-triggering routes: view-only grants may
+ * read results, but detect/scan run commands inside the host's containers, so
+ * they need an 'operate' (or 'admin') grant on that host, like the rest of the
+ * app's state-changing per-host actions.
+ */
+function canOperateHost(req, hostId) {
+  if (isAdmin(req)) return true;
+  const level = hostPermissions.resolveEffectivePermission(req.user.id, hostId, false);
+  return level === 'operate' || level === 'admin';
+}
+
+const HOST_OPERATE_DENIED = { error: 'Insufficient permissions for this host', code: 'HOST_ACCESS_DENIED' };
+
 // ── Mutations (collection triggers + settings; never writes to Docker/Traefik) ─
 
 router.post('/hosts/:hostId/detect', requireAuth, requireRole('admin', 'operator'), writeable, asyncHandler(async (req, res) => {
@@ -143,6 +160,7 @@ router.post('/hosts/:hostId/detect', requireAuth, requireRole('admin', 'operator
   // (startup detection iterates docker_hosts rows, which never carry 0).
   const hostId = hostPermissions.normalizeHostId(raw);
   if (!visibleHostIds(req, [hostId]).has(hostId)) return res.status(404).json({ error: 'Host not found' });
+  if (!canOperateHost(req, hostId)) return res.status(403).json(HOST_OPERATE_DENIED);
   const detected = await reverseProxy.detectInstances(hostId);
   auditService.log({
     userId: req.user.id, username: req.user.username,
@@ -155,7 +173,9 @@ router.post('/hosts/:hostId/detect', requireAuth, requireRole('admin', 'operator
 router.post('/instances/:id/scan', requireAuth, requireRole('admin', 'operator'), writeable, asyncHandler(async (req, res) => {
   const row = visibleInstance(req, req.params.id);
   if (!row) return res.status(404).json({ error: 'Instance not found' });
+  if (!canOperateHost(req, row.host_id)) return res.status(403).json(HOST_OPERATE_DENIED);
   const result = await reverseProxy.scanInstance(row.host_id, row.id);
+  if (result && result.error === 'scan_in_progress') return res.status(409).json(result);
   auditService.log({
     userId: req.user.id, username: req.user.username,
     action: 'reverse_proxy_scan', targetType: 'rp_instance', targetId: String(row.id),
@@ -197,7 +217,7 @@ router.put('/instances/:id/settings', requireAuth, requireRole('admin'), writeab
     action: 'reverse_proxy_settings_update', targetType: 'rp_instance', targetId: String(row.id),
     details: updates, ip: getClientIp(req),
   });
-  res.json(publicInstance(db.prepare('SELECT * FROM rp_instances WHERE id = ?').get(row.id)));
+  res.json(publicInstance(db.prepare('SELECT * FROM rp_instances WHERE id = ?').get(row.id), { includeStaticConfig: true }));
 }));
 
 router.post('/findings/:id/acknowledge', requireAuth, requireRole('admin', 'operator'), writeable, asyncHandler(async (req, res) => {
@@ -210,6 +230,7 @@ router.post('/findings/:id/acknowledge', requireAuth, requireRole('admin', 'oper
   if (!instance || !visibleHostIds(req, [instance.host_id]).has(instance.host_id)) {
     return res.status(404).json({ error: 'Finding not found' });
   }
+  if (!canOperateHost(req, instance.host_id)) return res.status(403).json(HOST_OPERATE_DENIED);
   db.prepare("UPDATE rp_findings SET acknowledged_by = ?, acknowledged_at = datetime('now') WHERE id = ?")
     .run(req.user.id, id);
   auditService.log({

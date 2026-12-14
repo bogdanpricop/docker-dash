@@ -15,7 +15,15 @@
 
 const REDACTED = '«redacted»';
 
-const SECRET_KEY_RE = /password|secret|token|key|credential|users|apikey|auth|cookie|authorization|private|native.?ref|provider.?url/i;
+const SECRET_KEY_RE = /password|secret|token|key|credential|users|apikey|auth|cookie|authorization|private|native.?ref|provider.?url|hmac|eab/i;
+
+// Keys that would walk or overwrite Object.prototype when copied onto a plain
+// object — untrusted configs may carry them deliberately.
+const FORBIDDEN_KEY_RE = /^(__proto__|constructor|prototype)$/;
+
+// Any URL-shaped string carrying userinfo (user:pass@host) is a credential,
+// whatever its key is called.
+const CREDENTIAL_URL_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+@/i;
 
 // Values longer than this are truncated during normalization — nothing in a
 // legitimate Traefik config value (paths, URLs, rules) needs more.
@@ -37,12 +45,14 @@ function redactDeep(value, depth = 0) {
   if (value && typeof value === 'object') {
     const out = {};
     for (const [key, val] of Object.entries(value)) {
+      if (FORBIDDEN_KEY_RE.test(key)) continue;
       out[key] = isSecretKey(key) ? (val == null ? val : REDACTED) : redactDeep(val, depth + 1);
     }
     return out;
   }
-  if (typeof value === 'string' && value.length > MAX_VALUE_LENGTH) {
-    return value.slice(0, MAX_VALUE_LENGTH) + '…';
+  if (typeof value === 'string') {
+    if (CREDENTIAL_URL_RE.test(value)) return REDACTED;
+    if (value.length > MAX_VALUE_LENGTH) return value.slice(0, MAX_VALUE_LENGTH) + '…';
   }
   return value;
 }

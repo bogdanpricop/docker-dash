@@ -26,9 +26,18 @@ function parseJson(text) {
   try { return { ok: true, data: JSON.parse(text) }; } catch { return { ok: false }; }
 }
 
+// Never attach the helper to the host namespace or another container's stack.
+const UNSAFE_NETWORK_RE = /^(host|none)$|^container:/i;
+
+function firstSafeNetwork(networks) {
+  if (!Array.isArray(networks)) return null;
+  return networks.find(n => typeof n === 'string' && n !== '' && !UNSAFE_NETWORK_RE.test(n)) || null;
+}
+
 async function _runEphemeral({ docker, helperImage, containerName, apiPort, path, networks }) {
   if (!NAME_RE.test(String(containerName || ''))) throw new Error('Invalid container name');
-  if (!Array.isArray(networks) || typeof networks[0] !== 'string' || networks[0] === '') throw new Error('No network available for helper');
+  const network = firstSafeNetwork(networks);
+  if (!network) throw new Error('No network available for helper');
   const image = await helperImage(docker);
   if (!image) throw new Error('No helper image available');
 
@@ -38,7 +47,7 @@ async function _runEphemeral({ docker, helperImage, containerName, apiPort, path
     Cmd: ['-qO-', '-T', '5', `http://${containerName}:${apiPort}/api/${path}`],
     Labels: { 'com.docker-dash.reverse-proxy-probe': 'true' },
     HostConfig: {
-      NetworkMode: networks[0], ReadonlyRootfs: true, CapDrop: ['ALL'],
+      NetworkMode: network, ReadonlyRootfs: true, CapDrop: ['ALL'],
       SecurityOpt: ['no-new-privileges'], PidsLimit: 16, Memory: 32 * 1024 * 1024, AutoRemove: false,
     },
     Healthcheck: { Test: ['NONE'] },

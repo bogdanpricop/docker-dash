@@ -25,7 +25,14 @@ class SizeCapError extends Error {
  */
 async function readArchiveEntries(hostId, containerId, containerPath, { maxBytes = MAX_BYTES, withContent = () => true } = {}) {
   const container = dockerService.getDocker(hostId).getContainer(containerId);
-  const archive = await container.getArchive({ path: containerPath });
+  // The timeout must also cover getArchive itself: a hung Docker API call
+  // would otherwise never be bounded by the stream timer below.
+  const archive = await Promise.race([
+    container.getArchive({ path: containerPath }),
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error(`Reading ${containerPath} timed out after ${TIMEOUT_MS / 1000}s`)), TIMEOUT_MS,
+    ).unref?.()),
+  ]);
 
   return await new Promise((resolve, reject) => {
     const extract = tar.extract();
