@@ -79,7 +79,9 @@ router.get('/instances', requireAuth, asyncHandler(async (req, res) => {
   if (req.query.host_id !== undefined) {
     const hostId = parseId(req.query.host_id) ?? (req.query.host_id === '0' ? 0 : null);
     if (hostId === null) return res.status(400).json({ error: 'host_id must be an integer' });
-    rows = rows.filter(r => r.host_id === hostId);
+    // The API's hostId=0 alias maps to the persisted default-host row.
+    const normalized = hostPermissions.normalizeHostId(hostId);
+    rows = rows.filter(r => r.host_id === normalized);
   }
   const visible = visibleHostIds(req, [...new Set(rows.map(r => r.host_id))]);
   res.json({ instances: rows.filter(r => visible.has(r.host_id)).map(publicInstance) });
@@ -135,8 +137,11 @@ router.get('/instances/:id/findings', requireAuth, asyncHandler(async (req, res)
 // ── Mutations (collection triggers + settings; never writes to Docker/Traefik) ─
 
 router.post('/hosts/:hostId/detect', requireAuth, requireRole('admin', 'operator'), writeable, asyncHandler(async (req, res) => {
-  const hostId = req.params.hostId === '0' ? 0 : parseId(req.params.hostId);
-  if (hostId === null) return res.status(400).json({ error: 'hostId must be an integer' });
+  const raw = req.params.hostId === '0' ? 0 : parseId(req.params.hostId);
+  if (raw === null) return res.status(400).json({ error: 'hostId must be an integer' });
+  // Normalize the 0 alias so detection always stores the real default-host id
+  // (startup detection iterates docker_hosts rows, which never carry 0).
+  const hostId = hostPermissions.normalizeHostId(raw);
   if (!visibleHostIds(req, [hostId]).has(hostId)) return res.status(404).json({ error: 'Host not found' });
   const detected = await reverseProxy.detectInstances(hostId);
   auditService.log({
