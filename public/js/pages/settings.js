@@ -786,6 +786,32 @@ const SettingsPage = {
           </div>
         </div>
       </div>
+      ${this._user?.role === 'admin' ? `
+      <div class="card" style="max-width:600px;margin-top:16px">
+        <div class="card-header"><h3><i class="fas fa-arrow-circle-up" style="color:var(--yellow);margin-right:8px"></i>${Utils.escapeHtml(i18n.t('imageUpdates.settingsTitle'))}</h3></div>
+        <div class="card-body">
+          <p class="text-muted text-sm" style="margin-bottom:14px">${Utils.escapeHtml(i18n.t('imageUpdates.settingsDesc'))}</p>
+          <label style="display:flex;align-items:center;gap:10px;cursor:pointer;margin-bottom:14px">
+            <input type="checkbox" id="imgupd-enabled">
+            <span>${Utils.escapeHtml(i18n.t('imageUpdates.enabled'))}</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+            <span>${Utils.escapeHtml(i18n.t('imageUpdates.interval'))}</span>
+            <input type="number" class="form-control" id="imgupd-interval" min="1" max="168" step="1" style="width:90px">
+            <span class="text-muted">${Utils.escapeHtml(i18n.t('imageUpdates.hours'))}</span>
+          </label>
+          <label for="imgupd-ignore" style="display:block;margin-bottom:4px">${Utils.escapeHtml(i18n.t('imageUpdates.ignoreList'))}</label>
+          <textarea class="form-control" id="imgupd-ignore" rows="4" style="width:100%;font-family:var(--mono, monospace)" placeholder="nginx:latest"></textarea>
+          <p class="text-muted text-xs" style="margin:4px 0 14px">${Utils.escapeHtml(i18n.t('imageUpdates.ignoreHelp'))}</p>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <span id="imgupd-status" class="text-sm text-muted" style="color:var(--text-dim)">…</span>
+            <span style="display:flex;gap:8px">
+              <button class="btn btn-sm" id="imgupd-check-now"><i class="fas fa-sync"></i> ${Utils.escapeHtml(i18n.t('imageUpdates.checkNow'))}</button>
+              <button class="btn btn-sm btn-primary" id="imgupd-save">${Utils.escapeHtml(i18n.t('common.save'))}</button>
+            </span>
+          </div>
+        </div>
+      </div>` : ''}
     `;
 
     // Fetch version dynamically
@@ -793,6 +819,8 @@ const SettingsPage = {
       const vEl = el.querySelector('#settings-version');
       if (vEl && h.version) vEl.innerHTML = `v${h.version} <i class="fas fa-bullhorn" style="font-size:10px"></i>`;
     }).catch(() => {});
+
+    this._initImageUpdates(el);
 
     // Update-check section (v7.3.0)
     const renderUpdStatus = (status) => {
@@ -844,6 +872,56 @@ const SettingsPage = {
       } finally {
         btn.disabled = false;
         btn.innerHTML = original;
+      }
+    });
+  },
+
+  // Image update detection card (General tab, admin only)
+  async _initImageUpdates(el) {
+    const enabledEl = el.querySelector('#imgupd-enabled');
+    if (!enabledEl) return;
+    const intervalEl = el.querySelector('#imgupd-interval');
+    const ignoreEl = el.querySelector('#imgupd-ignore');
+    const statusEl = el.querySelector('#imgupd-status');
+    const checkBtn = el.querySelector('#imgupd-check-now');
+    const renderStatus = (sum) => {
+      if (!sum) { statusEl.textContent = ''; return; }
+      const last = sum.lastCheckedAt ? new Date(sum.lastCheckedAt).toLocaleString() : i18n.t('updates.never');
+      statusEl.textContent = `${i18n.t('imageUpdates.statusLine', { count: Number(sum.updates) || 0 })} · ${i18n.t('updates.lastChecked')}: ${last}`;
+      checkBtn.disabled = !!sum.running;
+    };
+    try {
+      const [cfg, sum] = await Promise.all([Api.get('/images/updates/settings'), Api.get('/images/updates/summary')]);
+      enabledEl.checked = !!cfg.enabled;
+      intervalEl.value = cfg.intervalHours;
+      ignoreEl.value = (cfg.ignoreList || []).join('\n');
+      renderStatus(sum);
+    } catch (err) { statusEl.textContent = err.message; }
+
+    el.querySelector('#imgupd-save').addEventListener('click', async () => {
+      const hours = parseInt(intervalEl.value, 10);
+      if (!Number.isInteger(hours) || hours < 1 || hours > 168) { Toast.error(i18n.t('imageUpdates.intervalInvalid')); return; }
+      const ignoreList = ignoreEl.value.split('\n').map(l => l.trim()).filter(Boolean);
+      try {
+        await Api.put('/images/updates/settings', { enabled: enabledEl.checked, intervalHours: hours, ignoreList });
+        Toast.success(i18n.t('imageUpdates.saved'));
+      } catch (err) { Toast.error(err.message); }
+    });
+
+    checkBtn.addEventListener('click', async () => {
+      const original = checkBtn.innerHTML;
+      checkBtn.disabled = true;
+      checkBtn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> ${Utils.escapeHtml(i18n.t('updates.checking'))}`;
+      try {
+        await Api.post('/images/updates/check', {});
+        renderStatus(await Api.get('/images/updates/summary'));
+        Toast.success(i18n.t('imageUpdates.checkDone'));
+      } catch (err) {
+        if (err.status === 409) Toast.info(i18n.t('imageUpdates.alreadyRunning'));
+        else Toast.error(err.message);
+      } finally {
+        checkBtn.innerHTML = original;
+        checkBtn.disabled = false;
       }
     });
   },

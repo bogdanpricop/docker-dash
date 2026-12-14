@@ -44,7 +44,7 @@ const ContainersPage = {
   },
 
   async render(container, params = {}) {
-    const filter = /^filter\/(running|degraded|stopped)$/.exec(params.id || '')?.[1];
+    const filter = /^filter\/(running|degraded|stopped|updates)$/.exec(params.id || '')?.[1];
     if (params.id && !filter) {
       this._view = 'detail';
       const deepLink = /^([a-f0-9]{12,64})\/(terminal|logs|stats)$/.exec(params.id);
@@ -150,6 +150,7 @@ const ContainersPage = {
           <button class="btn btn-xs filter-preset ${this._stateFilter === 'degraded' ? 'active' : ''}" data-filter-preset="degraded">Degraded</button>
           <button class="btn btn-xs filter-preset" data-filter-preset="unhealthy">Unhealthy</button>
           <button class="btn btn-xs filter-preset" data-filter-preset="sandbox">Sandbox</button>
+          <button class="btn btn-xs filter-preset ${this._stateFilter === 'updates' ? 'active' : ''}" data-filter-preset="updates">${Utils.escapeHtml(i18n.t('imageUpdates.filterOnly'))}</button>
           <button class="btn btn-xs" id="save-filter-btn" style="color:var(--accent)"><i class="fas fa-plus"></i> Save</button>
         </div>
         <div id="container-summary-inline" style="margin-left:auto;display:flex;align-items:center;gap:0"></div>
@@ -195,7 +196,7 @@ const ContainersPage = {
       container.querySelector('#container-groups-section').replaceChildren();
       this._renderUserGroups(context.request?.signal);
     });
-    container.querySelector('#containers-refresh').addEventListener('click', () => this._loadList());
+    container.querySelector('#containers-refresh').addEventListener('click', () => { this._loadList(); this._loadImageUpdates(); });
     container.querySelector('#container-create').addEventListener('click', () => this._createContainerDialog());
     container.querySelector('#container-sandbox').addEventListener('click', () => this._sandboxDialog());
     container.querySelector('#container-templates').addEventListener('click', () => this._templatesDialog());
@@ -281,6 +282,7 @@ const ContainersPage = {
 
     await this._loadList();
     if (this._listContext !== context) return;
+    this._loadImageUpdates();
     this._refreshTimer = setInterval(() => this._loadList(), 10000);
     this._startStatsPolling();
     this._loadSparklines();
@@ -374,6 +376,28 @@ const ContainersPage = {
     this._containers = visible;
     document.getElementById('containers-secondary-count').textContent = secondaryNames.size ? ` (${secondaryNames.size})` : '';
     if (this._selectedIds.size !== previousSelectionSize) this._updateBulkBar();
+  },
+
+  // Fleet-wide image update detection: one fetch, not per row. Failure -> no badges.
+  _imageUpdates: new Set(),
+  _imageUpdateInfo: {},
+  async _loadImageUpdates() {
+    const context = this._listContext;
+    let refs = new Set();
+    let info = {};
+    try {
+      const res = await Api.get('/images/updates?status=update_available');
+      const hostId = Api.getHostId();
+      for (const it of (res.items || [])) {
+        if (parseInt(it.host_id, 10) !== hostId) continue;
+        refs.add(it.image_ref);
+        info[it.image_ref] = it;
+      }
+    } catch { refs = new Set(); info = {}; }
+    if (this._listContext !== context || this._view !== 'list') return;
+    this._imageUpdates = refs;
+    this._imageUpdateInfo = info;
+    this._renderGrouped();
   },
 
   async _loadList() {
@@ -637,6 +661,7 @@ const ContainersPage = {
     else if (this._stateFilter === 'stopped') containers = containers.filter(c => c.state !== 'running');
     else if (this._stateFilter === 'unhealthy') containers = containers.filter(c => (c.status || '').toLowerCase().includes('unhealthy'));
     else if (this._stateFilter === 'degraded') containers = containers.filter(c => ['restarting', 'dead'].includes(c.state) || /\(unhealthy\)/i.test(c.status || ''));
+    else if (this._stateFilter === 'updates') containers = containers.filter(c => this._imageUpdates?.has(c.image));
     else if (this._stateFilter === 'sandbox') containers = containers.filter(c => c.labels?.['docker-dash.sandbox'] === 'true');
     else if (this._stateFilter === 'other') containers = containers.filter(c => c.state !== 'running' && c.state !== 'exited');
     else if (this._stateFilter === 'attention') containers = containers.filter(c => _getScore(c) < 80);
@@ -1543,6 +1568,15 @@ const ContainersPage = {
 
     const isSelf = c.isSelf || false;
 
+    const hasUpdate = !!this._imageUpdates?.has(c.image);
+    let updateBadge = '';
+    if (hasUpdate) {
+      const u = this._imageUpdateInfo?.[c.image] || {};
+      const short = d => String(d || '').replace(/^sha256:/, '').slice(0, 12);
+      const tip = `${c.image} — ${short(u.local_digest)} → ${short(u.remote_digest)}`;
+      updateBadge = `<span class="badge badge-warning" style="margin-left:4px" title="${Utils.escapeHtml(tip)}"><i class="fas fa-arrow-circle-up" style="margin-right:3px"></i>${Utils.escapeHtml(i18n.t('imageUpdates.badge'))}</span>`;
+    }
+
     return `
       <tr data-cid="${c.id}" class="clickable ${running ? '' : 'row-dim'}">
         <td data-stop-propagation>
@@ -1558,7 +1592,7 @@ const ContainersPage = {
           </div>
         </td>
         <td class="container-col-image"><span class="mono text-sm">${Utils.escapeHtml(imgName)}</span></td>
-        <td class="container-col-version"><span class="badge badge-version">${Utils.escapeHtml(version)}</span></td>
+        <td class="container-col-version"><span class="badge badge-version">${Utils.escapeHtml(version)}</span>${updateBadge}</td>
         <td class="container-col-digest mono">${c.imageIdFull ? `<a href="#/images/${encodeURIComponent(c.imageIdFull)}" data-stop-propagation title="${Utils.escapeHtml(c.imageIdFull)}">${Utils.shortImageId(c.imageIdFull)}</a>` : '—'}</td>
         <td><span class="badge ${Utils.statusBadgeClass(c.state)}">${c.state}</span> <span class="health-dot" style="background:${hColor}" title="${hScore}/100 — ${hLabel}"></span>
           <div class="text-xs text-muted" style="margin-top:2px">${Utils.escapeHtml(statusStr.replace(/^(Up|Exited \(\d+\))\s*/, '$1 ').trim())}</div>
@@ -1581,6 +1615,7 @@ const ContainersPage = {
               ? `<button class="action-btn" data-action="unpause" data-id="${c.id}" title="${i18n.t('common.unpause')}"><i class="fas fa-play"></i></button>`
               : `<button class="action-btn" data-action="start" data-id="${c.id}" title="${i18n.t('common.start')}"><i class="fas fa-play"></i></button>`
             }
+            ${hasUpdate && !isSelf ? `<button class="action-btn" data-action="safe-update" data-id="${c.id}" data-name="${Utils.escapeHtml(c.name)}" data-image="${Utils.escapeHtml(c.image)}" title="${Utils.escapeHtml(i18n.t('imageUpdates.actionTitle'))}"><i class="fas fa-arrow-circle-up"></i></button>` : ''}
             <button class="action-btn danger" data-action="remove" data-id="${c.id}" data-name="${Utils.escapeHtml(c.name)}" data-state="${c.state}" title="${i18n.t('common.remove')}"><i class="fas fa-trash"></i></button>
           </div>
         </td>
@@ -2231,6 +2266,9 @@ const ContainersPage = {
 
         <h4><i class="fas fa-sign-out-alt"></i> ${i18n.t('pages.containers.help.exitCodesTitle')}</h4>
         <p>${i18n.t('pages.containers.help.exitCodesBody')}</p>
+
+        <h4><i class="fas fa-arrow-circle-up"></i> ${Utils.escapeHtml(i18n.t('imageUpdates.helpTitle'))}</h4>
+        <p>${Utils.escapeHtml(i18n.t('imageUpdates.helpBody'))}</p>
 
         <div class="tip-box">
           <i class="fas fa-lightbulb"></i>
@@ -3532,7 +3570,7 @@ const ContainersPage = {
 };
 
 // Handle action button clicks via event delegation (containers only)
-const _containerActions = new Set(['start', 'stop', 'restart', 'pause', 'unpause', 'remove', 'edit-meta']);
+const _containerActions = new Set(['start', 'stop', 'restart', 'pause', 'unpause', 'remove', 'edit-meta', 'safe-update']);
 document.addEventListener('click', (e) => {
   const basket = e.target.closest('[data-basket-container]');
   if (basket) {
@@ -3561,6 +3599,18 @@ document.addEventListener('click', (e) => {
         await ContainersPage._editMetaDialog(name);
       } catch (err) {
         Toast.error('Could not open meta editor: ' + err.message);
+      }
+    })();
+    return;
+  }
+
+  if (action === 'safe-update') {
+    (async () => {
+      try {
+        await ContainersPage._loadDetailModule();
+        await ContainersPage._safeUpdateContainer(id, btn.dataset.name, btn.dataset.image);
+      } catch (err) {
+        Toast.error(err.message);
       }
     })();
     return;

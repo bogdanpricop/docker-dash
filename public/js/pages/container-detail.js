@@ -530,8 +530,14 @@ const ContainersPageDetail = {
       if (result.ok) {
         this._replacementNotice(result);
         Toast.success(`Safe update complete. Scan: ${result.scan?.critical || 0} critical, ${result.scan?.high || 0} high`);
-        if (result.newId) this._detailId = result.newId;
-        await this._loadDetail();
+        if (this._view === 'list') {
+          // Invoked from the list row action: refresh the list, there is no detail view
+          await this._loadList();
+          this._loadImageUpdates();
+        } else {
+          if (result.newId) this._detailId = result.newId;
+          await this._loadDetail();
+        }
       } else if (result.blocked) {
         Toast.error(`Update BLOCKED: ${result.scan?.critical} critical vulnerabilities found. Use regular update to override.`);
         Modal.open(`

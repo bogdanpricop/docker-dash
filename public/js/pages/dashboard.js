@@ -100,6 +100,13 @@ const DashboardPage = {
             <div style="height:34px;margin-top:3px"><canvas id="chart-fleet-health" role="img" aria-label="Connected, degraded, and disconnected hosts over 24 hours"></canvas></div>
           </div>
         </a>
+        <a href="#/containers/filter/updates" class="stat-card" id="image-updates-card" style="display:none;text-decoration:none;color:inherit">
+          <div class="stat-icon yellow"><i class="fas fa-arrow-circle-up"></i></div>
+          <div class="stat-body">
+            <div class="stat-value" id="image-updates-value">0</div>
+            <div class="stat-label">${Utils.escapeHtml(i18n.t('imageUpdates.cardLabel'))}</div>
+          </div>
+        </a>
       </div>
 
       <!-- Host Info -->
@@ -277,7 +284,7 @@ const DashboardPage = {
     });
 
     try {
-      const [containers, images, volumes, overview, sysInfo, health, fleetHealth] = await Promise.all([
+      const [containers, images, volumes, overview, sysInfo, health, fleetHealth, imageUpdates] = await Promise.all([
         soft(Api.getContainers(true), i18n.t('pages.dashboard.containers')),
         soft(Api.getImages(), i18n.t('pages.dashboard.images')),
         soft(Api.getVolumes(), i18n.t('pages.dashboard.volumes')),
@@ -285,6 +292,7 @@ const DashboardPage = {
         Api.getSystemInfo().catch(() => null),
         Api.getClusterHealth().catch(() => null),
         App.user?.role === 'admin' ? Api.getFleetHealth(24).catch(() => null) : Promise.resolve(null),
+        Api.get('/images/updates/summary').catch(() => null),
       ]);
 
       // Backend returns lowercase keys: state, not State
@@ -310,6 +318,7 @@ const DashboardPage = {
       this._renderHostInfo(sysInfo);
       this._renderClusterHealth(health);
       this._renderFleetHealth(fleetHealth);
+      this._renderImageUpdates(imageUpdates);
 
       // Update "last updated" indicator
       const updEl = document.getElementById('dash-last-updated');
@@ -387,6 +396,15 @@ const DashboardPage = {
     });
 
     this._renderDoughnut('chart-states', labels, data, colors);
+  },
+
+  _renderImageUpdates(data) {
+    const card = document.getElementById('image-updates-card');
+    if (!card) return;
+    const n = Number(data?.updates) || 0;
+    card.style.display = n > 0 ? '' : 'none';
+    const val = document.getElementById('image-updates-value');
+    if (val) val.textContent = String(n);
   },
 
   _renderFleetHealth(data) {
