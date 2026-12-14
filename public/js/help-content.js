@@ -65,6 +65,33 @@ const HelpContent = {
     },
   },
 
+  'reverse-proxy': {
+    en: {
+      title: 'Reverse Proxy', icon: 'fa-random',
+      intro: 'Detects Traefik instances on your managed hosts and correlates every router → service → upstream → container → network, so a 502 behind a green healthcheck is visible before users report it.',
+      sections: [
+        { icon: 'fa-magnifying-glass', title: 'Detection and scanning', body: 'Instances are detected from the container inspect data (command-line flags, not image names), so custom Traefik images are found too. A scan runs on demand and collects Docker labels, file-provider configuration and the Traefik API when one exists. It never requires the Traefik API to be enabled.' },
+        { icon: 'fa-triangle-exclamation', title: 'Findings', body: 'Flags an upstream container on a network the proxy does not share (the classic 502 with a green healthcheck), missing or unresolvable upstreams, ambiguous shared aliases on the proxy network, and dangling routers. Posture issues are reported too: API published, exposedByDefault on, staging ACME resolver, non-persistent acme storage, and the default certificate being served.' },
+        { icon: 'fa-certificate', title: 'Certificates', body: 'Three sources are combined: the TLS probe run from the host (what Traefik actually serves), acme.json (read only after an explicit admin opt-in per instance) and static file-provider certificates. Columns show days remaining and which certificate is served.' },
+        { icon: 'fa-ban', title: 'What this page refuses to do', body: 'It never edits Traefik configuration. It never shows, stores or exports private keys: acme.json keys are stripped in memory and never persisted. It does not proxy the Traefik dashboard or API. It performs no write toward Docker or Traefik; this version is read-only by design.' },
+        { icon: 'fa-user-lock', title: 'Permissions', body: 'Viewers get a read-only inventory for the hosts they can access. Scan and detect need the operator role. The acme.json opt-in and instance settings need admin. Every mutation is audited.' },
+      ],
+      tip: 'A healthy container is not a reachable one. After recreating a stack, scan and check that the container shares a network with the proxy.',
+    },
+    ro: {
+      title: 'Reverse Proxy', icon: 'fa-random',
+      intro: 'Detecteaza instantele Traefik de pe hosturile gestionate si coreleaza fiecare router → serviciu → upstream → container → retea, astfel incat un 502 cu healthcheck verde sa fie vizibil inainte sa-l raporteze utilizatorii.',
+      sections: [
+        { icon: 'fa-magnifying-glass', title: 'Detectie si scanare', body: 'Instantele sunt detectate din datele de inspect ale containerului (flag-urile din comanda, nu numele imaginii), deci sunt gasite si imaginile Traefik personalizate. Scanarea ruleaza la cerere si colecteaza label-urile Docker, configuratia file-provider si API-ul Traefik daca exista. Nu cere ca API-ul Traefik sa fie activat.' },
+        { icon: 'fa-triangle-exclamation', title: 'Constatari', body: 'Semnaleaza un container upstream aflat intr-o retea pe care proxy-ul nu o are (clasicul 502 cu healthcheck verde), upstream-uri lipsa sau nerezolvabile, alias-uri ambigue partajate in reteaua proxy-ului si routere orfane. Raporteaza si probleme de postura: API publicat, exposedByDefault activ, resolver ACME de staging, stocare acme nepersistenta si certificatul implicit servit.' },
+        { icon: 'fa-certificate', title: 'Certificate', body: 'Se combina trei surse: proba TLS rulata de pe host (ce serveste Traefik efectiv), acme.json (citit doar dupa acordul explicit al unui admin, per instanta) si certificatele statice din file-provider. Coloanele arata zilele ramase si ce certificat este servit.' },
+        { icon: 'fa-ban', title: 'Ce refuza sa faca aceasta pagina', body: 'Nu modifica niciodata configuratia Traefik. Nu afiseaza, nu stocheaza si nu exporta chei private: cheile din acme.json sunt eliminate din memorie si nu sunt persistate. Nu face proxy catre dashboard-ul sau API-ul Traefik. Nu scrie nimic catre Docker sau Traefik; in aceasta versiune este doar pentru citire, prin design.' },
+        { icon: 'fa-user-lock', title: 'Permisiuni', body: 'Viewerii vad un inventar doar pentru citire al hosturilor la care au acces. Scanarea si detectia cer rolul operator. Acordul pentru acme.json si setarile instantei cer admin. Fiecare modificare este auditata.' },
+      ],
+      tip: 'Un container sanatos nu e neaparat accesibil. Dupa recrearea unui stack, ruleaza o scanare si verifica ca containerul are o retea comuna cu proxy-ul.',
+    },
+  },
+
   'security': {
     en: {
       title: 'Security', icon: 'fa-shield-halved',

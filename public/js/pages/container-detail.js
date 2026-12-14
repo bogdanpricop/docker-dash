@@ -40,6 +40,7 @@ const ContainersPageDetail = {
         <button class="tab" data-tab="changes"><i class="fas fa-exchange-alt" style="margin-right:4px"></i>Changes</button>
         <button class="tab" data-tab="inspect">${i18n.t('pages.containers.tabs.inspect')}</button>
       </div>
+      <div id="rp-exposure-badge" class="text-sm" style="display:none;margin:8px 0"></div>
       <div class="tab-content" id="detail-content">${i18n.t('common.loading')}</div>
     `;
 
@@ -77,11 +78,68 @@ const ContainersPageDetail = {
       const tab = initialTab === 'terminal' && App.user?.role === 'viewer' ? 'info' : initialTab;
       document.querySelectorAll('#detail-tabs .tab').forEach(button => button.classList.toggle('active', button.dataset.tab === tab));
       this._renderTab(tab);
+      // Fire-and-forget: the badge must never block or break the detail render.
+      this._loadProxyExposure(info).catch(() => { /* best-effort */ });
     } catch (err) {
       Toast.error(i18n.t('pages.containers.loadContainerFailed', { message: err.message }));
       document.getElementById('detail-content').innerHTML =
         `<div class="empty-msg">${i18n.t('pages.containers.notFoundOrError')}</div>`;
     }
+  },
+
+  // "Proxy exposure" badge: is this container routed by a detected Traefik
+  // instance, and can Traefik reach it? Works for file-provider routing too
+  // (no traefik.* labels), so it is not tied to the Labels tab. Silent on any
+  // failure (older server, viewer without visibility, no instances).
+  async _loadProxyExposure(info) {
+    const detailId = this._detailId;
+    try {
+      const hostId = info.hostId ?? Api.getHostId();
+      const qs = hostId !== undefined && hostId !== null && hostId !== ''
+        ? '?host_id=' + encodeURIComponent(hostId) : '';
+      const list = await Api.get('/reverse-proxy/instances' + qs);
+      const instances = ((list && list.instances) || []).filter(i => i && !i.ignored).slice(0, 5);
+      const hasTraefikLabels = Object.keys(info.labels || {}).some(k => k.startsWith('traefik.'));
+
+      const matched = [];
+      for (const inst of instances) {
+        const res = await Api.get('/reverse-proxy/instances/' + encodeURIComponent(inst.id) + '/routers');
+        for (const chain of ((res && res.chains) || [])) {
+          const hit = (chain.upstreams || []).find(u => u && u.container
+            && (u.container.id === info.id || u.container.name === info.name));
+          if (hit) matched.push({ chain, upstream: hit });
+        }
+      }
+
+      // Stale guard: user navigated away or the page re-rendered.
+      const el = document.getElementById('rp-exposure-badge');
+      if (!el || this._detailId !== detailId) return;
+
+      const link = ` <a href="#/reverse-proxy">${Utils.escapeHtml(i18n.t('reverseProxy.badge.viewPage'))}</a>`;
+      let html = '';
+      if (matched.length > 0) {
+        const routers = [...new Set(matched.map(m => m.chain.router))].join(', ');
+        const routedVia = Utils.escapeHtml(i18n.t('reverseProxy.badge.routedVia', { router: routers }));
+        const bad = matched.filter(m => m.chain.state === 'warning' || m.chain.state === 'critical');
+        if (bad.length === 0) {
+          html = `<span class="badge badge-success">${routedVia} — ${Utils.escapeHtml(i18n.t('reverseProxy.badge.ok'))}</span>`;
+        } else {
+          const critical = bad.some(m => m.chain.state === 'critical');
+          const kinds = [...new Set(bad.map(m => m.upstream.findingKind).filter(Boolean))].join(', ');
+          html = `<span class="badge ${critical ? 'badge-danger' : 'badge-warning'}">${routedVia} — ${Utils.escapeHtml(kinds || bad[0].chain.state)}</span>`;
+        }
+        html += link;
+      } else if (hasTraefikLabels && instances.length > 0) {
+        html = `<span class="text-muted">${Utils.escapeHtml(i18n.t('reverseProxy.badge.notRouted'))}</span>${link}`;
+      }
+      if (html) {
+        el.innerHTML = html;
+        el.style.display = '';
+      } else {
+        el.innerHTML = '';
+        el.style.display = 'none';
+      }
+    } catch { /* best-effort: never surface errors from this badge */ }
   },
 
   _renderDetailActions(info) {
