@@ -70,11 +70,12 @@ describe('tls-probe', () => {
     expect(res[0].source).toBe('tls_probe');
     expect(JSON.stringify(res[0])).not.toContain('BEGIN CERTIFICATE');
     expect(calls[0]).toEqual(['sh', '-c', 'command -v openssl || which openssl || true']);
-    expect(calls[1]).toEqual([
-      'sh', '-c',
-      'openssl s_client -connect 127.0.0.1:443 -servername "$1" -showcerts </dev/null 2>/dev/null',
-      'sh', 'docker-lan.etichete.ro',
-    ]);
+    expect(calls[1][0]).toBe('sh');
+    expect(calls[1][1]).toBe('-c');
+    // The handshake is bounded in-container too, when `timeout` exists.
+    expect(calls[1][2]).toContain('timeout 6 openssl s_client -connect 127.0.0.1:443 -servername "$1" -showcerts');
+    expect(calls[1][3]).toBe('sh');
+    expect(calls[1][4]).toBe('docker-lan.etichete.ro');
   });
 
   test('flags the Traefik default certificate', async () => {
@@ -139,7 +140,7 @@ describe('tls-probe', () => {
     expect(res[1].skipped).toBe('invalid_hostname');
     expect(res[2].skipped).toBe('invalid_hostname');
     expect(res[3].ok).toBe(true);
-    const probeCalls = calls.filter(a => a[2].startsWith('openssl'));
+    const probeCalls = calls.filter(a => a[2].includes('s_client'));
     expect(probeCalls).toHaveLength(1);
     expect(probeCalls[0][4]).toBe('ok.etichete.ro');
   });

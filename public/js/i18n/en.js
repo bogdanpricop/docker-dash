@@ -15,7 +15,7 @@ i18n.register('en', 'EN', 'English', {
     },
     actions: {
       detect: 'Detect', detectAll: 'Detect on all visible hosts', detecting: 'Detecting…', scan: 'Scan now', scanning: 'Scanning…',
-      refresh: 'Refresh', acknowledge: 'Acknowledge', showResolved: 'Show resolved',
+      refresh: 'Refresh', acknowledge: 'Acknowledge', showResolved: 'Show resolved', remove: 'Remove',
     },
     instance: {
       host: 'Host', flavor: 'Version', providers: 'Providers', apiAccess: 'API access', lastScan: 'Last scan', lastError: 'Last error',
@@ -25,6 +25,8 @@ i18n.register('en', 'EN', 'English', {
       ignored: 'Ignore this instance',
       settingsSaved: 'Settings saved',
       critical: 'critical', warning: 'warning', certificates: 'certificates',
+      removeConfirm: 'Remove "{{name}}" and all its stored routers, certificates and findings? The container itself is not touched; a new detection can add the instance back.',
+      removed: 'Instance removed',
     },
     provider: { docker: 'Docker labels', file: 'File', swarm: 'Swarm' },
     apiMethod: { none: 'unavailable', exec: 'exec', ephemeral: 'ephemeral container' },

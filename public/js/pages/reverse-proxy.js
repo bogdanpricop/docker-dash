@@ -190,7 +190,7 @@ const ReverseProxyPage = {
     if (!this._instances.length) { target.innerHTML = this._overviewEmpty(); this._bindDetectAll(target); return; }
     const seq = this._seq;
     // Critical findings are fetched per instance that reports any (small payloads).
-    const withCritical = this._instances.filter(i => (i.findings?.critical || 0) > 0);
+    const withCritical = this._instances.filter(i => !i.ignored && (i.findings?.critical || 0) > 0);
     let critRows = [];
     try {
       const lists = await Promise.all(withCritical.map(inst => Api.get(`/reverse-proxy/instances/${encodeURIComponent(inst.id)}/findings`).then(r => (r.findings || []).filter(f => f.severity === 'critical').map(f => ({ inst, f })))));
@@ -233,7 +233,7 @@ const ReverseProxyPage = {
     const f = inst.findings || {};
     const scanning = !!this._busy[inst.id];
     const none = this._t('instance.noValue');
-    return `<div class="card" style="padding:16px;margin-bottom:12px" data-instance="${this._esc(inst.id)}">
+    return `<div class="card" style="padding:16px;margin-bottom:12px${inst.ignored ? ';opacity:.6' : ''}" data-instance="${this._esc(inst.id)}">
       <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start">
         <div><strong><i class="fas fa-random" aria-hidden="true"></i> ${this._esc(inst.containerName)}</strong>
           ${flavor ? `<span class="badge badge-secondary" style="margin-left:6px">${this._esc(flavor)}</span>` : ''}
@@ -244,6 +244,7 @@ const ReverseProxyPage = {
           ${f.warning ? `<span class="badge badge-warning">${this._esc(f.warning)} ${this._esc(this._t('instance.warning'))}</span>` : ''}
           <span class="badge badge-secondary">${this._esc(inst.certificates ?? 0)} ${this._esc(this._t('instance.certificates'))}</span>
           ${canOp ? `<button class="btn btn-sm btn-primary" data-scan="${this._esc(inst.id)}"${scanning ? ' disabled' : ''}><i class="fas ${scanning ? 'fa-spinner fa-spin' : 'fa-sync'}"></i> ${this._esc(scanning ? this._t('actions.scanning') : this._t('actions.scan'))}</button>` : ''}
+          ${this._isAdmin() ? `<button class="btn btn-sm btn-secondary" data-remove="${this._esc(inst.id)}" title="${this._esc(this._t('actions.remove'))}"><i class="fas fa-trash"></i></button>` : ''}
         </div>
       </div>
       <div class="text-sm" style="margin-top:10px;display:grid;gap:4px">
@@ -264,6 +265,23 @@ const ReverseProxyPage = {
   _bindOverview(root) {
     root.querySelectorAll('[data-scan]').forEach(btn => btn.addEventListener('click', () => this._scan(btn.getAttribute('data-scan'))));
     root.querySelectorAll('[data-setting]').forEach(box => box.addEventListener('change', () => this._saveSetting(box)));
+    root.querySelectorAll('[data-remove]').forEach(btn => btn.addEventListener('click', () => this._remove(btn.getAttribute('data-remove'))));
+  },
+
+  async _remove(rawId) {
+    const inst = this._instances.find(i => String(i.id) === String(rawId));
+    if (!inst || !this._isAdmin()) return;
+    const ok = await Modal.confirm(this._t('instance.removeConfirm', { name: inst.containerName }), {
+      danger: true, confirmText: this._t('actions.remove'),
+    });
+    if (!ok) return;
+    try {
+      await Api.delete(`/reverse-proxy/instances/${encodeURIComponent(inst.id)}`);
+      Toast.success(this._t('instance.removed'));
+    } catch (err) {
+      Toast.error(err.message);
+    }
+    await this._reload();
   },
 
   async _scan(rawId) {

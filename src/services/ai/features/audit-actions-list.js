@@ -256,6 +256,7 @@ const auditActionsList = [
   "registry_repo_delete",
   "reverse_proxy_detect",
   "reverse_proxy_finding_ack",
+  "reverse_proxy_instance_delete",
   "reverse_proxy_scan",
   "reverse_proxy_settings_update",
   "retention_dry_run",

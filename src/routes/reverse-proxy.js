@@ -220,6 +220,25 @@ router.put('/instances/:id/settings', requireAuth, requireRole('admin'), writeab
   res.json(publicInstance(db.prepare('SELECT * FROM rp_instances WHERE id = ?').get(row.id), { includeStaticConfig: true }));
 }));
 
+router.delete('/instances/:id', requireAuth, requireRole('admin'), writeable, asyncHandler(async (req, res) => {
+  const row = visibleInstance(req, req.params.id);
+  if (!row) return res.status(404).json({ error: 'Instance not found' });
+  const db = getDb();
+  // No FK cascades on the rp_* tables: remove the children explicitly.
+  db.transaction(() => {
+    db.prepare('DELETE FROM rp_findings WHERE instance_id = ?').run(row.id);
+    db.prepare('DELETE FROM rp_certificates WHERE instance_id = ?').run(row.id);
+    db.prepare('DELETE FROM rp_routes_snapshot WHERE instance_id = ?').run(row.id);
+    db.prepare('DELETE FROM rp_instances WHERE id = ?').run(row.id);
+  })();
+  auditService.log({
+    userId: req.user.id, username: req.user.username,
+    action: 'reverse_proxy_instance_delete', targetType: 'rp_instance', targetId: String(row.id),
+    details: { hostId: row.host_id, container: row.container_name }, ip: getClientIp(req),
+  });
+  res.json({ ok: true });
+}));
+
 router.post('/findings/:id/acknowledge', requireAuth, requireRole('admin', 'operator'), writeable, asyncHandler(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Invalid finding id' });

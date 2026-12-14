@@ -181,6 +181,21 @@ describe('routes — RBAC and host visibility', () => {
     expect((await request(app).get('/api/reverse-proxy/instances/drop-tables').set(as(adminToken))).status).toBe(404);
     expect((await request(app).post('/api/reverse-proxy/hosts/abc/detect').set(as(adminToken))).status).toBe(400);
   });
+
+  it('DELETE removes the instance with its children, admin-only, audited', async () => {
+    const id = seedInstance({ containerName: 'traefik-gone' });
+    db.prepare(`INSERT INTO rp_findings (instance_id, kind, severity, target_ref, details_json, first_seen, last_seen)
+      VALUES (?, 'router_dangling', 'warning', 'router:x', '{}', datetime('now'), datetime('now'))`).run(id);
+    db.prepare(`INSERT INTO rp_routes_snapshot (instance_id, captured_at, payload_json) VALUES (?, datetime('now'), '{}')`).run(id);
+    // Operator cannot delete (settings-level action), admin can.
+    expect((await request(app).delete(`/api/reverse-proxy/instances/${id}`).set(as(operatorToken))).status).toBe(403);
+    const res = await request(app).delete(`/api/reverse-proxy/instances/${id}`).set(as(adminToken));
+    expect(res.status).toBe(200);
+    expect(db.prepare('SELECT COUNT(*) n FROM rp_instances WHERE id = ?').get(id).n).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) n FROM rp_findings WHERE instance_id = ?').get(id).n).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) n FROM rp_routes_snapshot WHERE instance_id = ?').get(id).n).toBe(0);
+    expect(db.prepare("SELECT COUNT(*) n FROM audit_log WHERE action = 'reverse_proxy_instance_delete'").get().n).toBe(1);
+  });
 });
 
 describe('orchestrator — scan persists findings and resolves them (injected Docker fakes)', () => {

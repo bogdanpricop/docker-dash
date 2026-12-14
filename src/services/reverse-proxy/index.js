@@ -113,12 +113,14 @@ function upsertInstanceRow(db, hostId, detected, existing) {
       image: detected.image,
     }),
     networks_json: JSON.stringify(detected.networks),
-    api_port: detected.apiEnabled ? detected.apiPort : null,
   };
+  // api_port is a USER override only: the detected port lives in the fresh
+  // detection at scan time, so a config change is picked up on the next scan
+  // instead of being frozen to the first value ever detected.
   if (existing) {
     db.prepare(`UPDATE rp_instances SET container_id=@container_id, flavor=@flavor, version=@version,
       providers_json=@providers_json, static_config_json=@static_config_json,
-      networks_json=@networks_json, api_port=COALESCE(api_port, @api_port) WHERE id=@id`)
+      networks_json=@networks_json WHERE id=@id`)
       .run({ ...payload, id: existing.id });
     return existing.id;
   }
@@ -126,7 +128,7 @@ function upsertInstanceRow(db, hostId, detected, existing) {
     (host_id, container_id, container_name, kind, flavor, version, providers_json,
      static_config_json, networks_json, api_access_method, api_port)
     VALUES (?, ?, ?, 'traefik', @flavor, @version, @providers_json, @static_config_json,
-     @networks_json, 'none', @api_port)`)
+     @networks_json, 'none', NULL)`)
     .run(hostId, payload.container_id, detected.containerName, payload);
   return result.lastInsertRowid;
 }
@@ -271,7 +273,7 @@ async function scanInstance(hostId, instanceId, deps = defaultDeps()) {
 
     // 1. Routing model (labels + file provider + API enrichment when present).
     let apiMethod = null;
-    const apiFetcher = detected.apiEnabled && row.api_port !== 0
+    const apiFetcher = detected.apiEnabled
       ? ({ path }) => deps.traefikClient.fetchApi({
         hostId, containerId: detected.containerId, containerName: detected.containerName,
         apiPort: row.api_port || detected.apiPort, path, networks: detected.networks,
@@ -373,8 +375,9 @@ async function scanInstance(hostId, instanceId, deps = defaultDeps()) {
         .run(now, apiMethod || 'none', row.id);
     })();
 
-    // 7. Notify on NEW criticals only (no periodic monitor in P1).
-    const newCriticals = diff.added.filter(f => f.severity === 'critical');
+    // 7. Notify on NEW criticals only (no periodic monitor in P1). An instance
+    // the admin marked as ignored still scans on demand, but stays silent.
+    const newCriticals = row.ignored === 1 ? [] : diff.added.filter(f => f.severity === 'critical');
     if (newCriticals.length > 0) {
       try {
         deps.notifications.create({

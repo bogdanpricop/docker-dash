@@ -37,7 +37,12 @@ function _validatePort(port) {
 }
 
 function _script(target) {
-  return `openssl s_client -connect ${target} -servername "$1" -showcerts </dev/null 2>/dev/null`;
+  // `timeout` (coreutils/busybox), when the image has it, bounds the openssl
+  // process itself: the JS-side timeout only stops waiting — it cannot kill a
+  // stalled handshake inside the container, and execCommand would otherwise
+  // hold the process until its own 60 s stream timeout.
+  const probe = `s_client -connect ${target} -servername "$1" -showcerts </dev/null 2>/dev/null`;
+  return `if command -v timeout >/dev/null 2>&1; then timeout 6 openssl ${probe}; else openssl ${probe}; fi`;
 }
 
 function _parseOutput(hostname, output) {

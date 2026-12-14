@@ -14,7 +14,7 @@ i18n.register('ro', 'RO', "Română", {
     },
     actions: {
       detect: 'Detectează', detectAll: 'Detectează pe toate hosturile vizibile', detecting: 'Se detectează…', scan: 'Scanează acum', scanning: 'Se scanează…',
-      refresh: 'Reîmprospătează', acknowledge: 'Confirmă', showResolved: 'Arată rezolvate',
+      refresh: 'Reîmprospătează', acknowledge: 'Confirmă', showResolved: 'Arată rezolvate', remove: 'Elimină',
     },
     instance: {
       host: 'Host', flavor: 'Versiune', providers: 'Provideri', apiAccess: 'Acces API', lastScan: 'Ultima scanare', lastError: 'Ultima eroare',
@@ -24,6 +24,8 @@ i18n.register('ro', 'RO', "Română", {
       ignored: 'Ignoră această instanță',
       settingsSaved: 'Setări salvate',
       critical: 'critice', warning: 'avertismente', certificates: 'certificate',
+      removeConfirm: 'Elimini „{{name}}” împreună cu routerele, certificatele și constatările stocate? Containerul nu este atins; o nouă detecție poate readăuga instanța.',
+      removed: 'Instanță eliminată',
     },
     provider: { docker: 'Etichete Docker', file: 'Fișier', swarm: 'Swarm' },
     apiMethod: { none: 'indisponibil', exec: 'exec', ephemeral: 'container efemer' },
