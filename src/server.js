@@ -171,6 +171,8 @@ app.use('/api/identity-federation', apiLimiter, require('./routes/identity-feder
 app.use('/api/workload-identity', apiLimiter, require('./routes/workload-identity'));
 app.use('/api/scim/v2', apiLimiter, require('./routes/scim'));
 app.use('/api/containers', apiLimiter, require('./routes/containers'));
+// Must precede /api/images: that router's extractHostId would swallow the path.
+app.use('/api/images/updates', apiLimiter, require('./routes/image-updates'));
 app.use('/api/images', apiLimiter, require('./routes/images'));
 app.use('/api/volumes', apiLimiter, require('./routes/volumes'));
 app.use('/api/networks', apiLimiter, require('./routes/networks'));

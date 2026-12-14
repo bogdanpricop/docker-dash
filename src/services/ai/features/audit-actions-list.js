@@ -153,6 +153,8 @@ const auditActionsList = [
   "image_pull",
   "image_remove",
   "image_tag",
+  "image_update_check",
+  "image_update_settings_update",
   "ldap_config_deleted",
   "ldap_config_saved",
   "log_forwarder_create",
