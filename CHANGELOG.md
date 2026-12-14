@@ -2,7 +2,7 @@
 
 All notable changes to Docker Dash are documented here.
 
-## [Unreleased]
+## [8.97.0] - 2026-12-14 — Reverse Proxy visibility (Traefik)
 
 - Reverse Proxy Visibility P1 (read-only): a new Networking page detects
   Traefik instances (v2+v3, custom images — detection scores the command

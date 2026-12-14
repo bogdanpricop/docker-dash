@@ -16,6 +16,15 @@ const WhatsNewPage = {
   // moves those entries into a new numbered release.
   _releases: [
     {
+      version: '8.97.0', date: '2026-12-14', title: 'Reverse Proxy visibility (Traefik)',
+      changes: [
+        { type: 'feature', text: 'New Reverse Proxy page (Networking): Docker Dash now detects your Traefik instances (v2 and v3, custom images included — detection reads the command flags, not the image name) and correlates every router → service → upstream → container → network. The class of incident where a recreated container falls off the proxy network and Traefik serves 502 while the healthcheck stays green is now a critical finding that names the container and the missing network — and it resolves itself on the next scan once the container is reconnected.' },
+        { type: 'feature', text: 'Reverse Proxy findings: ambiguous shared aliases on the proxy network (e.g. twelve containers all answering to "app" — an upstream like http://app:3000 resolves nondeterministically), missing/unresolvable upstreams, dangling routers, plus posture checks: Traefik API published without auth, exposedByDefault on, resolver pointed at the Let’s Encrypt staging CA, acme.json without a persistent mount or with permissive file mode, and the TRAEFIK DEFAULT CERT being served (failed issuance). New criticals raise an in-app notification; acknowledge is audited.' },
+        { type: 'feature', text: 'Reverse Proxy certificate inventory from three sources, each labeled: an SNI probe run from the host itself (the certificate Traefik actually serves — through Cloudflare a public probe would only see the edge), acme.json (strictly opt-in per instance, admin-only and audited; private keys are stripped in memory and never stored, logged or returned), and static file-provider certificates (only the certificate files are read, never the keys). Sortable by days remaining, with a "served" marker.' },
+        { type: 'improvement', text: 'Container Detail shows a "Proxy exposure" badge when the container is routed by a detected Traefik instance — "Routed via <router> — reachable" or the exact finding — including for containers routed purely via file-provider config, which carry no traefik.* labels at all. Read-only in this release: the page never edits Traefik config, never proxies its dashboard, and performs no write toward Docker or Traefik.' },
+      ],
+    },
+    {
       version: '8.96.56', date: '2026-12-13', title: 'Security audit remediation',
       changes: [
     { type: 'security', text: 'An external security audit was verified finding by finding and every confirmed issue is closed: remediation plans now execute only as server-generated plans, translations validate language codes before touching files, template deploys cannot bind host paths or replace containers of other stacks as operator, and nftables firewall removal runs without a shell.' },
@@ -3442,12 +3451,7 @@ const WhatsNewPage = {
   // cannot know it in advance. The release process moves these entries into a
   // new numbered release at the top of _releases.
   // Types: feature, fix, improvement, security, breaking
-  _unreleased: [
-    { type: 'feature', text: 'New Reverse Proxy page (Networking): Docker Dash now detects your Traefik instances (v2 and v3, custom images included — detection reads the command flags, not the image name) and correlates every router → service → upstream → container → network. The class of incident where a recreated container falls off the proxy network and Traefik serves 502 while the healthcheck stays green is now a critical finding that names the container and the missing network — and it resolves itself on the next scan once the container is reconnected.' },
-    { type: 'feature', text: 'Reverse Proxy findings: ambiguous shared aliases on the proxy network (e.g. twelve containers all answering to "app" — an upstream like http://app:3000 resolves nondeterministically), missing/unresolvable upstreams, dangling routers, plus posture checks: Traefik API published without auth, exposedByDefault on, resolver pointed at the Let’s Encrypt staging CA, acme.json without a persistent mount or with permissive file mode, and the TRAEFIK DEFAULT CERT being served (failed issuance). New criticals raise an in-app notification; acknowledge is audited.' },
-    { type: 'feature', text: 'Reverse Proxy certificate inventory from three sources, each labeled: an SNI probe run from the host itself (the certificate Traefik actually serves — through Cloudflare a public probe would only see the edge), acme.json (strictly opt-in per instance, admin-only and audited; private keys are stripped in memory and never stored, logged or returned), and static file-provider certificates (only the certificate files are read, never the keys). Sortable by days remaining, with a "served" marker.' },
-    { type: 'improvement', text: 'Container Detail shows a "Proxy exposure" badge when the container is routed by a detected Traefik instance — "Routed via <router> — reachable" or the exact finding — including for containers routed purely via file-provider config, which carry no traefik.* labels at all. Read-only in this release: the page never edits Traefik config, never proxies its dashboard, and performs no write toward Docker or Traefik.' },
-  ],
+  _unreleased: [],
 
   // ─── Render ──────────────────────────────────────
 
