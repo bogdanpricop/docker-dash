@@ -224,6 +224,8 @@ app.use('/api/observability', apiLimiter, require('./routes/observability'));
 app.use('/api/ai', apiLimiter, require('./routes/ai'));
 app.use('/api/ai-compute', apiLimiter, require('./routes/ai-compute'));
 app.use('/api/swarm', apiLimiter, require('./routes/swarm'));
+// v8.97.0 — Reverse Proxy Visibility P1 (read-only Traefik inventory + findings).
+app.use('/api/reverse-proxy', apiLimiter, require('./routes/reverse-proxy'));
 // v8.9.0-alpha.2 — Sprint 3 (Incus / LXD-successor). Feature-gated at
 // route level by daemon_type='incus' on the target hosts row.
 app.use('/api/incus', apiLimiter, require('./routes/incus'));
@@ -549,6 +551,16 @@ async function start() {
   // snapshot for the trend. Best-effort, unref'd. First run 60s after boot.
   try { require('./services/posture/monitor').start(); }
   catch (e) { require('./utils/logger')('posture').debug('posture monitor start skipped', { error: e.message }); }
+
+  // v8.97.0 — Reverse Proxy Visibility: detect Traefik instances once at boot
+  // (inspect-only, cheap, no exec/probes). Full scans stay on-demand in P1.
+  {
+    const rpTimer = setTimeout(() => {
+      require('./services/reverse-proxy').detectAllHosts()
+        .catch(e => require('./utils/logger')('reverse-proxy').debug('startup detect skipped', { error: e.message }));
+    }, 15_000);
+    rpTimer.unref();
+  }
 
   // v8.9.42 — Reconciler drift monitor. Every 15 min: plan each active blueprint,
   // alert on drift (or auto-apply if enforce is on). Best-effort, unref'd.
