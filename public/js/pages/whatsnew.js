@@ -3451,7 +3451,9 @@ const WhatsNewPage = {
   // cannot know it in advance. The release process moves these entries into a
   // new numbered release at the top of _releases.
   // Types: feature, fix, improvement, security, breaking
-  _unreleased: [],
+  _unreleased: [
+    { type: 'feature', text: 'Fleet-wide image update detection: Docker Dash now periodically compares the digest of every in-use image with its registry, per host, and shows an "Update" badge in the containers list, an "Only with updates" filter, and an "Images with updates" dashboard card (only when there is something to act on). The per-row arrow button runs the existing Safe Update flow (pull → CVE scan → replace behind a health gate) — nothing is ever updated automatically. Notifications are deduplicated per image and digest, surviving restarts, and the first check only records a baseline instead of flooding your channels. Silence individual images with the settings ignore list or the com.docker-dash.update.ignore=true container label; local builds and digest-pinned images show as "unknown". Admins configure the interval (default 6h) in Settings → System.' },
+  ],
 
   // ─── Render ──────────────────────────────────────
 

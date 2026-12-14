@@ -2,6 +2,27 @@
 
 All notable changes to Docker Dash are documented here.
 
+## [Unreleased]
+
+- Fleet-wide image update detection: a periodic leader-only job (default
+  every 6h, configurable 1–168h) compares, per host, the digest of every
+  unique in-use image reference against its registry (through each host's
+  own Docker daemon via the distribution API — private registry credentials
+  are the ones already stored, mediated by the daemon) and persists the
+  result in the new `image_update_status` table. Containers whose tag now
+  points at a newer image get an "Update" badge in the containers list, a
+  "Only with updates" filter, and a one-click Safe Update action (the
+  existing pull → CVE scan → replace-with-health-gate flow — no new update
+  path, and nothing is ever updated automatically). Dashboard shows an
+  "Images with updates" card only when there is something to act on.
+  Notifications are deduplicated persistently per (image, digest) — a
+  restart never re-sends the same alert, and the first run only records a
+  baseline. Images can opt out via a per-container label
+  (`com.docker-dash.update.ignore=true`) or a settings ignore list; local
+  builds and digest-pinned references are reported as `unknown`, never
+  errors. New admin API under `/api/images/updates` (visibility-filtered,
+  audited: `image_update_check`, `image_update_settings_update`).
+
 ## [8.97.0] - 2026-12-14 — Reverse Proxy visibility (Traefik)
 
 - Reverse Proxy Visibility P1 (read-only): a new Networking page detects
