@@ -2,7 +2,7 @@
 
 All notable changes to Docker Dash are documented here.
 
-## [Unreleased]
+## [8.98.0] - 2026-12-15 — Fleet-wide image update detection
 
 - Fleet-wide image update detection: a periodic leader-only job (default
   every 6h, configurable 1–168h) compares, per host, the digest of every

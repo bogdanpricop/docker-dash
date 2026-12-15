@@ -16,6 +16,12 @@ const WhatsNewPage = {
   // moves those entries into a new numbered release.
   _releases: [
     {
+      version: '8.98.0', date: '2026-12-15', title: 'Fleet-wide image update detection',
+      changes: [
+        { type: 'feature', text: 'Fleet-wide image update detection: Docker Dash now periodically compares the digest of every in-use image with its registry, per host, and shows an "Update" badge in the containers list, an "Only with updates" filter, and an "Images with updates" dashboard card (only when there is something to act on). The per-row arrow button runs the existing Safe Update flow (pull → CVE scan → replace behind a health gate) — nothing is ever updated automatically. Notifications are deduplicated per image and digest, surviving restarts, and the first check only records a baseline instead of flooding your channels. Silence individual images with the settings ignore list or the com.docker-dash.update.ignore=true container label; local builds and digest-pinned images show as "unknown". Admins configure the interval (default 6h) in Settings → System.' },
+      ],
+    },
+    {
       version: '8.97.0', date: '2026-12-14', title: 'Reverse Proxy visibility (Traefik)',
       changes: [
         { type: 'feature', text: 'New Reverse Proxy page (Networking): Docker Dash now detects your Traefik instances (v2 and v3, custom images included — detection reads the command flags, not the image name) and correlates every router → service → upstream → container → network. The class of incident where a recreated container falls off the proxy network and Traefik serves 502 while the healthcheck stays green is now a critical finding that names the container and the missing network — and it resolves itself on the next scan once the container is reconnected.' },
@@ -3451,9 +3457,7 @@ const WhatsNewPage = {
   // cannot know it in advance. The release process moves these entries into a
   // new numbered release at the top of _releases.
   // Types: feature, fix, improvement, security, breaking
-  _unreleased: [
-    { type: 'feature', text: 'Fleet-wide image update detection: Docker Dash now periodically compares the digest of every in-use image with its registry, per host, and shows an "Update" badge in the containers list, an "Only with updates" filter, and an "Images with updates" dashboard card (only when there is something to act on). The per-row arrow button runs the existing Safe Update flow (pull → CVE scan → replace behind a health gate) — nothing is ever updated automatically. Notifications are deduplicated per image and digest, surviving restarts, and the first check only records a baseline instead of flooding your channels. Silence individual images with the settings ignore list or the com.docker-dash.update.ignore=true container label; local builds and digest-pinned images show as "unknown". Admins configure the interval (default 6h) in Settings → System.' },
-  ],
+  _unreleased: [],
 
   // ─── Render ──────────────────────────────────────
 
