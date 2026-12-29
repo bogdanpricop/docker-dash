@@ -2,6 +2,10 @@
 
 All notable changes to Docker Dash are documented here.
 
+## [8.98.2] - 2026-12-29 — Dependency maintenance
+
+- Update the locked node-semver 6.x and 7.x development dependencies to their patched releases.
+
 ## [8.98.1] - 2026-12-29 — Recovery and operational reliability
 
 - Restore large SQLite backups and encrypted copies through bounded uploads. Validate before replacing the database, keep a recovery copy, and restore the previous database if startup is interrupted. Retain the three newest daily copies across both backup formats.

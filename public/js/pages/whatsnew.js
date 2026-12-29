@@ -16,6 +16,12 @@ const WhatsNewPage = {
   // moves those entries into a new numbered release.
   _releases: [
     {
+      version: '8.98.2', date: '2026-12-29', title: 'Dependency maintenance',
+      changes: [
+        { type: 'security', text: 'Updated development-tool dependencies to address a node-semver advisory.' },
+      ],
+    },
+    {
       version: '8.98.1', date: '2026-12-29', title: 'Recovery and operational reliability',
       changes: [
         { type: 'fix', text: 'Restore large and encrypted database backups with validation and startup rollback. Local Database Copies includes recovery copies and keeps three scheduled copies.' },
