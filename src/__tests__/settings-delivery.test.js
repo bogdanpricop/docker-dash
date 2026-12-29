@@ -143,3 +143,42 @@ test('tracks live delivery and recovery without storing collector content or cou
     await new Promise(resolve => collector.close(resolve));
   }
 });
+
+test('persistent log queue survives worker restart and retries only rejected Elasticsearch items', async () => {
+  const calls = [];
+  const collector = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      const entries = body.trim().split('\n').map(line => JSON.parse(line));
+      calls.push(entries.filter((_entry, index) => index % 2 === 0).map(entry => entry.index._id));
+      res.setHeader('content-type', 'application/json');
+      const statuses = calls.length === 1 ? [201, 429] : [201];
+      res.end(JSON.stringify({ errors: calls.length === 1, items: statuses.map(status => ({ index: { status } })) }));
+    });
+  });
+  await new Promise(resolve => collector.listen(0, '127.0.0.1', resolve));
+  try {
+    const { body: { id } } = await send('post', '/forwarders').send({
+      name: 'Isolated bulk fixture', type: 'elasticsearch', config: { url: 'http://127.0.0.1:' + collector.address().port },
+    }).expect(201);
+    const stamp = new Date().toISOString();
+    logForwarder.ingestLines(['first', 'second'].map(eventId => ({ eventId, timestamp: stamp, line: 'synthetic fixture' })));
+    logForwarder.stopAll();
+    const db = getDb();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM log_forwarder_queue WHERE forwarder_id=?').get(id).n).toBe(2);
+    expect(db.prepare('SELECT payload FROM log_forwarder_queue WHERE forwarder_id=?').get(id).payload).not.toContain('synthetic fixture');
+    logForwarder.resume();
+    const deadline = Date.now() + 14_000;
+    while (db.prepare('SELECT COUNT(*) AS n FROM log_forwarder_queue WHERE forwarder_id=?').get(id).n && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    expect(calls).toEqual([['first', 'second'], ['second']]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM log_forwarder_queue WHERE forwarder_id=?').get(id).n).toBe(0);
+    await send('delete', '/forwarders/' + id).expect(200);
+  } finally {
+    logForwarder.stopAll();
+    await new Promise(resolve => collector.close(resolve));
+  }
+}, 18_000);

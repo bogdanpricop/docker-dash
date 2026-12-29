@@ -115,11 +115,16 @@ async function evaluate(docker, parsed, imageIds, inspectImage) {
   try {
     const wanted = shortRepo(parsed.repo);
     const locals = [];
+    const byId = new Map();
     for (const id of imageIds) {
       const img = await inspectImage(id);
+      const digests = [];
+      byId.set(id, digests);
       for (const d of (img && img.RepoDigests) || []) {
         const [repoPart, digest] = d.split('@');
-        if (shortRepo(repoPart) === wanted && DIGEST.test(digest || '') && !locals.includes(digest)) locals.push(digest);
+        if (shortRepo(repoPart) !== wanted || !DIGEST.test(digest || '')) continue;
+        digests.push(digest);
+        if (!locals.includes(digest)) locals.push(digest);
       }
     }
     if (!locals.length) return { status: 'unknown', local: null, remote: null, error: null }; // local build
@@ -135,8 +140,12 @@ async function evaluate(docker, parsed, imageIds, inspectImage) {
         error: noCreds ? `no credentials for registry ${registryAuthority(parsed.repo)}` : shortError(err) };
     }
     if (!DIGEST.test(remote || '')) return { status: 'error', local: locals[0], remote: null, error: 'Registry did not provide a digest' };
-    const differing = locals.find(d => d !== remote);
-    return { status: differing ? 'update_available' : 'up_to_date', local: differing || locals[0], remote, error: null };
+    const imageStates = Object.fromEntries([...byId].map(([id, digests]) => [id, {
+      status: digests.includes(remote) ? 'up_to_date' : digests.length ? 'update_available' : 'unknown',
+      local_digest: digests.includes(remote) ? remote : digests[0] || null,
+    }]));
+    const differing = Object.values(imageStates).find(state => state.status === 'update_available');
+    return { status: differing ? 'update_available' : 'up_to_date', local: differing?.local_digest || locals[0], remote, error: null, imageStates };
   } catch (err) {
     return { status: 'error', local: null, remote: null, error: shortError(err) };
   }
@@ -145,13 +154,26 @@ async function evaluate(docker, parsed, imageIds, inspectImage) {
 function upsert(db, hostId, ref, r, checkedAt) {
   // COALESCE: a failed check must not erase the last known digests.
   db.prepare(`
-    INSERT INTO image_update_status (host_id, image_ref, local_digest, remote_digest, status, error, checked_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO image_update_status (host_id, image_ref, local_digest, remote_digest, status, error, checked_at, image_states_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(host_id, image_ref) DO UPDATE SET
       local_digest = COALESCE(excluded.local_digest, local_digest),
       remote_digest = COALESCE(excluded.remote_digest, remote_digest),
-      status = excluded.status, error = excluded.error, checked_at = excluded.checked_at
-  `).run(hostId, ref, r.local, r.remote, r.status, r.error, checkedAt);
+      status = excluded.status, error = excluded.error, checked_at = excluded.checked_at, image_states_json = excluded.image_states_json
+  `).run(hostId, ref, r.local, r.remote, r.status, r.error, checkedAt, r.imageStates ? JSON.stringify(r.imageStates) : null);
+}
+
+function staleCutoff() {
+  const hours = Number.parseInt(settings.get('image_update_check_interval_hours', '6'), 10);
+  return new Date(Date.now() - 2 * Math.max(1, Math.min(168, hours || 6)) * 3600000).toISOString();
+}
+
+function hostAttempt(hostId, error = null) {
+  const stamp = new Date().toISOString();
+  getDb().prepare("INSERT INTO image_update_host_status(host_id,last_attempt_at,last_success_at,error) VALUES(?,?,?,?) " +
+    "ON CONFLICT(host_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,error=excluded.error, " +
+    "last_success_at=COALESCE(excluded.last_success_at,image_update_host_status.last_success_at)")
+    .run(hostId, stamp, error ? null : stamp, error);
 }
 
 class ImageUpdateCheck {
@@ -176,8 +198,10 @@ class ImageUpdateCheck {
       for (const host of hosts) {
         try {
           await this._checkHost(dockerService, host, ignore, summary, toNotify);
+          hostAttempt(host.id);
         } catch (err) {
           summary.errors++;
+          hostAttempt(host.id, 'Docker host inventory could not be refreshed');
           log.warn('image update check failed for host', { hostId: host.id, error: err.message });
         }
       }
@@ -251,17 +275,33 @@ class ImageUpdateCheck {
   }
 
   async _notify(items) {
-    const list = items.slice(0, 10).map(i => `• ${i.ref} (${i.hostName})`);
-    if (items.length > 10) list.push(`• …and ${items.length - 10} more`);
-    await require('./notificationChannels').sendToAll({
-      title: '⬆️ Image updates available',
-      text: `${items.length} image ${items.length === 1 ? 'update' : 'updates'} available:\n${list.join('\n')}`,
-      severity: 'info',
-      event: 'image_update_available',
+    const notifications = require('./notificationChannels');
+    const channels = notifications.generalRecipientIds();
+    if (!channels.length) return;
+    const db = getDb();
+    const seen = db.prepare('SELECT delivered_at FROM image_update_delivery WHERE host_id=? AND image_ref=? AND digest=? AND channel_id=?');
+    const save = db.prepare('INSERT INTO image_update_delivery(host_id,image_ref,digest,channel_id,delivered_at,error,attempted_at) VALUES(?,?,?,?,?,?,?) ' +
+      'ON CONFLICT(host_id,image_ref,digest,channel_id) DO UPDATE SET delivered_at=excluded.delivered_at,error=excluded.error,attempted_at=excluded.attempted_at');
+    await mapPool(channels, CONCURRENCY, async id => {
+      const pending = items.filter(item => !seen.get(item.hostId, item.ref, item.remote, id)?.delivered_at);
+      if (!pending.length) return;
+      const lines = pending.slice(0, 10).map(i => '• ' + i.ref + ' (' + i.hostName + ')');
+      if (pending.length > 10) lines.push('• …and ' + (pending.length - 10) + ' more');
+      let error = null;
+      try {
+        await notifications.send(id, { title: 'Image updates available', text: pending.length + ' image update(s) available:\n' + lines.join('\n'),
+          severity: 'info', event: 'image_update_available' }, { diagnostics: true });
+      } catch (failure) { error = failure.details?.reason || 'Notification delivery failed'; }
+      const stamp = new Date().toISOString();
+      db.transaction(() => {
+        for (const item of pending) save.run(item.hostId, item.ref, item.remote, id, error ? null : stamp, error, stamp);
+      })();
     });
-    // sendToAll never rejects: per-channel failures are logged by the channel service.
-    const stmt = getDb().prepare('UPDATE image_update_status SET notified_digest = ? WHERE host_id = ? AND image_ref = ?');
-    for (const i of items) stmt.run(i.remote, i.hostId, i.ref);
+    const mark = db.prepare('UPDATE image_update_status SET notified_digest=? WHERE host_id=? AND image_ref=? AND remote_digest=?');
+    for (const item of items) {
+      if (channels.every(id => seen.get(item.hostId, item.ref, item.remote, id)?.delivered_at)) mark.run(item.remote, item.hostId, item.ref, item.remote);
+    }
+    db.prepare("DELETE FROM image_update_delivery WHERE attempted_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')").run();
   }
 
   /**
@@ -280,9 +320,16 @@ class ImageUpdateCheck {
              MAX(checked_at) AS last
       FROM image_update_status WHERE host_id IN (${marks}) GROUP BY host_id
     `).all(...visibleHostIds);
+    const attempts = getDb().prepare(`SELECT * FROM image_update_host_status WHERE host_id IN (${marks})`).all(...visibleHostIds);
+    const cutoff = staleCutoff();
+    for (const row of attempts) out.byHost[row.host_id] = {
+      total: 0, updates: 0, errors: 0, lastAttemptAt: row.last_attempt_at, lastSuccessAt: row.last_success_at,
+      error: row.error || (row.last_success_at < cutoff ? 'Image update check is overdue' : null),
+    };
     for (const r of rows) {
-      out.byHost[r.host_id] = { total: r.total, updates: r.updates || 0, errors: r.errors || 0 };
-      out.total += r.total; out.updates += r.updates || 0; out.errors += r.errors || 0;
+      const host = out.byHost[r.host_id] || {};
+      out.byHost[r.host_id] = { ...host, total: r.total, updates: host.error ? 0 : r.updates || 0, errors: r.errors || 0 };
+      out.total += r.total; out.updates += out.byHost[r.host_id].updates; out.errors += r.errors || 0;
       if (r.last && (!out.lastCheckedAt || r.last > out.lastCheckedAt)) out.lastCheckedAt = r.last;
     }
     return out;
@@ -295,14 +342,23 @@ class ImageUpdateCheck {
    */
   list(visibleHostIds, { status } = {}) {
     if (!Array.isArray(visibleHostIds) || !visibleHostIds.length) return [];
-    const params = [...visibleHostIds];
-    let where = `host_id IN (${visibleHostIds.map(() => '?').join(',')})`;
+    const cutoff = staleCutoff();
+    const params = [cutoff, ...visibleHostIds];
+    let where = `s.host_id IN (${visibleHostIds.map(() => '?').join(',')})`;
     if (status) {
       if (!STATUSES.includes(status)) return [];
-      where += ' AND status = ?';
+      where += " AND CASE WHEN h.error IS NOT NULL OR h.last_success_at < ? THEN 'unknown' ELSE s.status END = ?";
+      params.push(cutoff);
       params.push(status);
     }
-    return getDb().prepare(`SELECT * FROM image_update_status WHERE ${where} ORDER BY host_id, image_ref`).all(...params);
+    return getDb().prepare(`
+      SELECT s.*, h.last_attempt_at, h.last_success_at,
+             COALESCE(h.error, CASE WHEN h.last_success_at < ? THEN 'Image update check is overdue' END) AS host_error
+      FROM image_update_status s LEFT JOIN image_update_host_status h ON s.host_id=h.host_id
+      WHERE ${where} ORDER BY s.host_id, image_ref`).all(...params).map(({ image_states_json, ...row }) => ({
+      ...row, ...(row.host_error && { last_known_status: row.status, status: 'unknown' }),
+      imageStates: !row.host_error && image_states_json ? JSON.parse(image_states_json) : {},
+    }));
   }
 }
 

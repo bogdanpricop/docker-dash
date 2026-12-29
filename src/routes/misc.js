@@ -1,7 +1,6 @@
 'use strict';
 const { csvCell } = require('../utils/csv');
 
-const express = require('express');
 const { Router } = require('express');
 // favorites / notifications / apiKeys destructured imports moved into the
 // extracted sub-router files (misc-favorites.js, misc-notifications.js,
@@ -171,125 +170,6 @@ router.post('/backup/database', requireAuth, requireRole('admin'), writeable, (r
     });
   } catch (err) {
     log.error('database backup', err);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-// ─── Database Restore ──────────────────────────────────────
-
-const SQLITE_MAGIC = 'SQLite format 3\0';
-
-router.post('/backup/restore', requireAuth, requireRole('admin'), writeable, express.json({ limit: '750mb' }), (req, res) => {
-  try {
-    const crypto = require('crypto');
-    const { content } = req.body || {};
-
-    if (!content || typeof content !== 'string') {
-      return res.status(400).json({ error: 'Database file content (base64) is required' });
-    }
-
-    // Decode base64
-    const fileBuffer = Buffer.from(content, 'base64');
-
-    // FIX #5 — enforce 500MB hard limit (before any further validation)
-    if (fileBuffer.length > 500 * 1024 * 1024) {
-      return res.status(413).json({ error: 'Database file too large (max 500MB)' });
-    }
-
-    // FIX #5 — SHA-256 checksum validation
-    const expectedSha256 = req.headers['x-backup-sha256'];
-    const allowUnchecked = process.env.ALLOW_UNCHECKED_DB_RESTORE === 'true';
-    const computedSha256 = crypto.createHash('sha256').update(fileBuffer).digest('hex');
-
-    if (!allowUnchecked) {
-      if (!expectedSha256) {
-        return res.status(400).json({
-          error: 'X-Backup-Sha256 header required (64 hex chars). Compute locally: sha256sum <file>. ' +
-                 'Set ALLOW_UNCHECKED_DB_RESTORE=true to skip (not recommended).',
-        });
-      }
-      if (!/^[0-9a-f]{64}$/i.test(expectedSha256)) {
-        return res.status(400).json({ error: 'X-Backup-Sha256 must be a 64-character hex string' });
-      }
-      if (expectedSha256.toLowerCase() !== computedSha256) {
-        return res.status(400).json({
-          error: `SHA-256 mismatch: expected ${expectedSha256.toLowerCase()}, got ${computedSha256}`,
-          code: 'CHECKSUM_MISMATCH',
-        });
-      }
-    } else {
-      log.warn('ALLOW_UNCHECKED_DB_RESTORE=true — skipping SHA-256 verification for restore', {
-        computedSha256, sizeBytes: fileBuffer.length, userId: req.user.id,
-      });
-    }
-
-    // Validate minimum size (SQLite header is 100 bytes)
-    if (fileBuffer.length < 100) {
-      return res.status(400).json({ error: 'File is too small to be a valid SQLite database' });
-    }
-
-    // Validate SQLite magic bytes (first 16 bytes = "SQLite format 3\0")
-    const header = fileBuffer.slice(0, 16).toString('ascii');
-    if (header !== SQLITE_MAGIC) {
-      return res.status(400).json({ error: 'Invalid file: not a SQLite database (magic bytes mismatch)' });
-    }
-
-    const path = require('path');
-    const fs = require('fs');
-    const dbPath = process.env.DB_PATH || path.join(process.env.DATA_DIR || '/data', 'docker-dash.db');
-    const backupDir = process.env.DATA_DIR || '/data';
-
-    // Create a safety backup of current DB before replacing
-    const ts = new Date().toISOString().replace(/[:.]/g, '-').substring(0, 19);
-    const safetyBackupPath = path.join(backupDir, `pre-restore-${ts}.db`);
-
-    const db = getDb();
-
-    // FIX #5 — Audit log BEFORE writing
-    auditService.log({
-      userId: req.user.id, username: req.user.username,
-      action: 'db_restore_initiated',
-      details: JSON.stringify({ sizeBytes: fileBuffer.length, sha256: computedSha256, safetyBackup: safetyBackupPath }),
-      ip: getClientIp(req),
-    });
-
-    // Safety backup, then replace
-    db.backup(safetyBackupPath).then(() => {
-      // Close the current database
-      try { db.close(); } catch (_e) { /* may already be closed */ }
-
-      // Write the uploaded database
-      fs.writeFileSync(dbPath, fileBuffer);
-
-      // FIX #5 — Audit log AFTER writing (before process exit)
-      try {
-        auditService.log({
-          userId: req.user.id, username: req.user.username,
-          action: 'db_restore_completed',
-          details: JSON.stringify({ sizeBytes: fileBuffer.length, sha256: computedSha256, safetyBackup: safetyBackupPath }),
-          ip: getClientIp(req),
-        });
-      } catch (_e) { /* best-effort, db may be closed */ }
-
-      // Respond before restart so the client gets confirmation
-      res.json({
-        ok: true,
-        message: 'Database restored successfully. The application will restart.',
-        safetyBackup: safetyBackupPath,
-        restoredSize: fileBuffer.length,
-        sha256: computedSha256,
-      });
-
-      // Graceful restart after a short delay
-      setTimeout(() => {
-        process.exit(0); // Docker/systemd will restart the process
-      }, 1000);
-    }).catch(err => {
-      log.error('Failed to create safety backup before restore', err);
-      res.status(500).json({ error: 'Failed to create safety backup' });
-    });
-  } catch (err) {
-    log.error('Database restore error', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

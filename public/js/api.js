@@ -106,7 +106,7 @@ const Api = {
     }
   },
 
-  get(path) { return this.request('GET', path); },
+  get(path, options) { return this.request('GET', path, null, options); },
   post(path, body) { return this.request('POST', path, body); },
   put(path, body) { return this.request('PUT', path, body); },
   patch(path, body) { return this.request('PATCH', path, body); },
@@ -1631,7 +1631,7 @@ const Api = {
   getMultiHostOverview() { return this.get('/multi-host/overview'); },
   getFleetHealth(hours = 24) { return this.get(`/fleet/health?hours=${encodeURIComponent(hours)}`); },
   previewFleetBulk(action, hostIds) { return this.post('/fleet/bulk/preview', { action, host_ids: hostIds }); },
-  runFleetBulk(action, hostIds) { return this.post('/fleet/bulk/run', { action, host_ids: hostIds }); },
+  runFleetBulk(action, hostIds, plan) { return this.post('/fleet/bulk/run', { action, host_ids: hostIds, plan }); },
 
   // ─── Hosts ──────────────────────────────────────
   getHosts() { return this.get('/hosts'); },

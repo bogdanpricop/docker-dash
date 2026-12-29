@@ -214,52 +214,58 @@ const AIComputePage = {
     const token = this._token;
     const inventoryGeneration = this._inventoryGeneration;
     this._loading = true;
-    try {
-      // A disconnected device must not hide the catalog, history or operation results.
-      const [inventory, sample, catalog, jobs, history] = await Promise.allSettled([
-        Api.get(this._url('inventory')), Api.get(this._url('metrics')),
-        Api.get(this._url('catalog')), Api.get(this._url('jobs')), this._history(token),
-      ]);
+    const results = {};
+    const request = endpoint => Api.get(this._url(endpoint), { signal: AbortSignal.timeout(10000) });
+    const present = async (section, response) => {
+      try { results[section] = { status: 'fulfilled', value: await response }; }
+      catch (reason) { results[section] = { status: 'rejected', reason }; }
       if (token !== this._token) return;
-      if (jobs.status === 'fulfilled') this._receivedJobs(jobs.value);
-      if (catalog.status === 'fulfilled') this._catalogEntries = catalog.value;
+      const catalog = results.catalog, jobs = results.jobs, history = results.history;
+      const inventory = results.inventory, sample = results.sample;
+      if (section === 'jobs' && jobs.status === 'fulfilled') this._receivedJobs(jobs.value);
+      if (section === 'catalog' && catalog.status === 'fulfilled') this._catalogEntries = catalog.value;
       const warnings = [];
-      this._connectionAvailable = inventory.status === 'fulfilled';
-      if (this._connectionAvailable) {
-        if (inventoryGeneration === this._inventoryGeneration) this._inventory = inventory.value;
-        this._container.querySelector('#compute-monitor').checked = inventory.value.monitoring;
-        if (sample.status === 'fulfilled') {
-          this._lastSampleAt = sample.value.sampledAt;
-          this._metrics(sample.value);
-          if (sample.value.warning) warnings.push(sample.value.warning);
-        } else warnings.push('Host metrics unavailable. Any displayed measurements are from the last successful sample.');
-        this._hostLine('Connected · ' + inventory.value.architecture
-          + (this._lastSampleAt ? ' · Last sample ' + new Date(this._lastSampleAt).toLocaleString() : ' · Host metrics unavailable'));
-        this._container.querySelector('#compute-host').dataset.connectionState = 'connected';
-      } else {
-        const error = inventory.reason, connection = error.body?.connection;
-        this._lastSampleAt = connection?.lastSampleAt || this._lastSampleAt;
-        const state = connection?.state || 'unavailable';
-        const label = { connecting: 'Connecting', blocked: 'Connection needs attention', unavailable: 'Connection unavailable' }[state] || 'Connection unavailable';
-        this._hostLine(label + (this._lastSampleAt ? ' · Last saved sample ' + new Date(this._lastSampleAt).toLocaleString() : ' · No live data'));
-        this._container.querySelector('#compute-host').dataset.connectionState = state;
-        warnings.push(error.message, connection?.retryable === false
-          ? 'Review connection settings in Hosts. Credentials and server identity checks remain required.'
-          : 'Checking again automatically every 15 seconds. Displayed measurements and workloads may be outdated.');
+      if (inventory) {
+        this._connectionAvailable = inventory.status === 'fulfilled';
+        if (this._connectionAvailable) {
+          if (inventoryGeneration === this._inventoryGeneration) this._inventory = inventory.value;
+          this._container.querySelector('#compute-monitor').checked = inventory.value.monitoring;
+          if (sample?.status === 'fulfilled') {
+            this._lastSampleAt = sample.value.sampledAt;
+            this._metrics(sample.value);
+            if (sample.value.warning) warnings.push(sample.value.warning);
+          } else if (sample?.status === 'rejected') warnings.push('Host metrics unavailable. Any displayed measurements are from the last successful sample.');
+          this._hostLine('Connected · ' + inventory.value.architecture
+            + (this._lastSampleAt ? ' · Last sample ' + new Date(this._lastSampleAt).toLocaleString() : ' · Host metrics unavailable'));
+          this._container.querySelector('#compute-host').dataset.connectionState = 'connected';
+        } else {
+          const error = inventory.reason, connection = error.body?.connection;
+          this._lastSampleAt = connection?.lastSampleAt || this._lastSampleAt;
+          const state = connection?.state || 'unavailable';
+          const label = { connecting: 'Connecting', blocked: 'Connection needs attention', unavailable: 'Connection unavailable' }[state] || 'Connection unavailable';
+          this._hostLine(label + (this._lastSampleAt ? ' · Last saved sample ' + new Date(this._lastSampleAt).toLocaleString() : ' · No live data'));
+          this._container.querySelector('#compute-host').dataset.connectionState = state;
+          warnings.push(error.message, connection?.retryable === false
+            ? 'Review connection settings in Hosts. Credentials and server identity checks remain required.'
+            : 'Checking again automatically every 15 seconds. Displayed measurements and workloads may be outdated.');
+        }
       }
-      if (catalog.status === 'rejected') warnings.push('Model catalog could not be refreshed.');
-      if (jobs.status === 'rejected') warnings.push('Operation history could not be refreshed.');
-      if (history.status === 'rejected') warnings.push('Resource history could not be refreshed.');
+      if (catalog?.status === 'rejected') warnings.push('Model catalog could not be refreshed.');
+      if (jobs?.status === 'rejected') warnings.push('Operation history could not be refreshed.');
+      if (history?.status === 'rejected') warnings.push('Resource history could not be refreshed.');
       this._container.querySelector('#compute-error').innerHTML = warnings.map(message => '<p class="text-warning">' + this._e(message) + '</p>').join('');
-      this._workloads();
-      // Re-rendering restores each control's own policy when the connection recovers.
-      if (this._catalogEntries) this._catalog(this._catalogEntries);
+      if (section === 'inventory' || section === 'jobs') this._workloads();
+      if ((section === 'catalog' || section === 'inventory') && this._catalogEntries) this._catalog(this._catalogEntries);
       this._availabilityControls();
-    } catch (err) {
-      if (token === this._token) {
-        this._error(err);
-        this._hostLine('Connection unavailable · last successful values retained below');
-      }
+    };
+    try {
+      await Promise.all([
+        present('inventory', request('inventory')), present('sample', request('metrics')),
+        present('catalog', request('catalog')), present('jobs', request('jobs')),
+        present('history', this._history(token, AbortSignal.timeout(10000))),
+      ]);
+    } catch (error) {
+      if (token === this._token) this._error(error);
     } finally { if (token === this._token) this._loading = false; }
   },
   _availabilityControls() {
@@ -319,8 +325,9 @@ const AIComputePage = {
     ];
     this._container.querySelector('#compute-metrics').innerHTML = values.map(([title,value,detail]) => `<div class="stat-card"><div class="stat-body"><div class="stat-label">${this._e(title)}</div><div class="stat-value" style="font-size:24px">${this._e(value)}</div><div class="text-muted text-sm">${this._e(detail)}</div></div></div>`).join('');
   },
-  async _history(token) {
-    const hours = this._hours, points = await Api.get(this._url(`history?hours=${hours}`));
+  async _history(token, signal = AbortSignal.timeout(10000)) {
+    const hours = this._hours;
+    const points = await Api.get(this._url(`history?hours=${hours}`), { signal });
     if (token !== this._token || hours !== this._hours) return;
     this._charts.forEach(chart => chart.destroy());
     this._charts = [];

@@ -3,7 +3,7 @@
 const SecuritySchedules = {
   path: '/security-schedules',
   kinds: { images: 'Image vulnerabilities', cis: 'CIS Docker Benchmark' },
-  states: { queued: 'Queued', running: 'Running', success: 'Completed', partial: 'Partial', error: 'Failed' },
+  states: { queued: 'Queued', running: 'Running', success: 'Completed', partial: 'Partial', error: 'Failed', skipped: 'Skipped' },
   _runSorts: new Map(),
 
   summary(run) {
@@ -14,7 +14,7 @@ const SecuritySchedules = {
   },
 
   delivery(run) {
-    const labels = { none: 'No channel', pending: 'Pending', sending: 'Sending', sent: 'Sent', error: 'Failed', unknown: 'Unknown' };
+    const labels = { none: 'No channel', pending: 'Pending', sending: 'Sending', sent: 'Sent', error: 'Failed', unknown: 'Unknown', retry: 'Retry scheduled' };
     return labels[run.deliveryStatus] || '—';
   },
 
@@ -207,7 +207,9 @@ const SecuritySchedules = {
         <p><strong>${e(this.states[run.status])}</strong> · ${e(this.summary(run))}</p>
         <p class="text-muted text-sm">Report delivery · ${e(this.delivery(run))}${run.reportFormat === 'detailed' ? ' · Detailed email attachment' : ''}</p>
         ${[run.error, run.deliveryError, report?.summary?.error].filter(Boolean).map(error => `<p class="text-danger">${e(error)}</p>`).join('')}
-        ${report?.summary?.skipped ? `<p>${report.summary.skipped} images skipped.</p>` : ''}
+        ${report?.summary?.skipped ? `<details><summary>${report.summary.skipped} images skipped</summary>
+          <ul>${(report.skippedImages || []).map(name => '<li>' + e(name) + '</li>').join('')}</ul></details>` : ''}
+        ${run.canResend && ['error', 'unknown', 'retry'].includes(run.deliveryStatus) ? '<button type="button" class="btn btn-xs btn-secondary" id="security-report-resend">Retry report delivery</button>' : ''}
         ${imageRows ? `<div class="file-list-scroll"><table class="data-table compact" data-report-images><thead><tr>
           ${[['name', 'Image'], ['outcome', 'Scanner / error'], ['critical', 'Critical'], ['high', 'High'], ['total', 'Total'],
             ['fixable', 'With fixes']].map(([key, label]) => TableSort.header(key, label)).join('')}<th></th>
@@ -225,6 +227,20 @@ const SecuritySchedules = {
     const checks = document.querySelector('[data-report-checks]');
     if (checks) TableSort.bind(checks, report.checks);
     document.querySelector('#security-report-close').addEventListener('click', () => Modal.close());
+    document.querySelector('#security-report-resend')?.addEventListener('click', async event => {
+      const allowUncertain = run.deliveryStatus === 'unknown';
+      if (allowUncertain && !window.confirm('The destination may already have received this report. Send it again?')) return;
+      event.currentTarget.disabled = true;
+      try {
+        await Api.post(this.path + '/runs/' + id + '/resend', { allowUncertain });
+        Toast.success('Report delivery queued');
+        await this.report(id);
+      } catch (error) {
+        Toast.error(error.message);
+        const button = document.querySelector('#security-report-resend');
+        if (button) button.disabled = false;
+      }
+    });
     document.querySelector('#security-report-download')?.addEventListener('click', () => Utils.downloadBlob(
       'security-scan-' + run.id + '.json', new Blob([JSON.stringify(run, null, 2)], { type: 'application/json' })));
     document.querySelectorAll('[data-scan-image]').forEach(button => button.addEventListener('click', () => {

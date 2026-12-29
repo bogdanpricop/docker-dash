@@ -1114,15 +1114,16 @@ const MultiHostPage = {
     if (!selection) return;
     try {
       const preview = await Api.previewFleetBulk(selection.action, selection.hostIds);
-      const rows = preview.hosts.map(host => `<tr><td>${Utils.escapeHtml(host.host_name)}</td><td><span class="badge ${host.status === 'ready' ? 'badge-running' : 'badge-stopped'}">${Utils.escapeHtml(host.status)}</span></td><td>${host.error ? Utils.escapeHtml(host.error) : Utils.escapeHtml(host.detail || '')}</td></tr>`).join('');
-      const confirmed = await Modal.confirm(`<p style="margin-bottom:10px">Review every target before execution:</p><table class="data-table"><thead><tr><th>Host</th><th>Status</th><th>Impact</th></tr></thead><tbody>${rows}</tbody></table>`, {
+      const canProceed = preview.ready === preview.hosts.length;
+      const rows = preview.hosts.map(host => `<tr><td>${Utils.escapeHtml(host.host_name)}</td><td><span class="badge ${host.status === 'ready' ? 'badge-running' : 'badge-stopped'}">${Utils.escapeHtml(host.status)}</span></td><td>${host.error ? Utils.escapeHtml(host.error) : Utils.escapeHtml(host.detail || '') + (host.containers?.length ? '<details><summary>Reviewed containers</summary>' + host.containers.map(name => '<div>' + Utils.escapeHtml(name) + '</div>').join('') + '</details>' : host.reclaimable_bytes != null ? '<div>Build cache estimate · ' + Utils.formatBytes(host.reclaimable_bytes) + '</div>' : '')}</td></tr>`).join('');
+      const confirmed = await Modal.confirm(`<p style="margin-bottom:10px">${canProceed ? 'Review every target before execution.' : 'One or more targets are unavailable. Review their status and run a new preview.'}</p><table class="data-table"><thead><tr><th>Host</th><th>Status</th><th>Impact</th></tr></thead><tbody>${rows}</tbody></table>`, {
         title: selection.action === 'prune' ? 'Confirm fleet prune' : 'Confirm fleet restart',
-        confirmText: selection.action === 'prune' ? 'Prune fleet' : 'Restart containers',
-        danger: true, html: true, typeToConfirm: selection.action === 'prune' ? 'PRUNE' : undefined,
+        confirmText: !canProceed ? 'Close' : selection.action === 'prune' ? 'Prune fleet' : 'Restart containers',
+        danger: canProceed, html: true, typeToConfirm: canProceed && selection.action === 'prune' ? 'PRUNE' : undefined,
       });
-      if (!confirmed) return;
+      if (!confirmed || !canProceed) return;
       Toast.info(`Running ${selection.action} on ${selection.hostIds.length} host(s)…`);
-      const result = await Api.runFleetBulk(selection.action, selection.hostIds);
+      const result = await Api.runFleetBulk(selection.action, selection.hostIds, preview.plan);
       Modal.open(`<div class="modal-header"><h3>Fleet ${Utils.escapeHtml(selection.action)} — ${Utils.escapeHtml(result.status)}</h3><button class="modal-close-btn" id="mh-bulk-close"><i class="fas fa-times"></i></button></div><div class="modal-body"><table class="data-table"><thead><tr><th>Host</th><th>Status</th><th>Result</th></tr></thead><tbody>${result.hosts.map(host => `<tr><td>${Utils.escapeHtml(host.host_name)}</td><td><span class="badge ${host.status === 'success' ? 'badge-running' : host.status === 'partial' ? 'badge-warning' : 'badge-stopped'}">${Utils.escapeHtml(host.status)}</span></td><td>${host.error ? Utils.escapeHtml(host.error) : selection.action === 'prune' ? Utils.formatBytes(host.reclaimed_bytes || 0) + ' reclaimed' : `${host.affected || 0} restarted${host.failures ? `, ${host.failures} failed` : ''}`}</td></tr>`).join('')}</tbody></table></div>`, { width: '700px' });
       Modal._content.querySelector('#mh-bulk-close').addEventListener('click', () => Modal.close());
       await this._load();

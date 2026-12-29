@@ -56,6 +56,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   db.prepare('DELETE FROM security_scan_schedules').run();
+  db.prepare('DELETE FROM security_scan_clock').run();
   db.prepare('DELETE FROM scan_results').run();
   db.prepare('UPDATE users SET is_active=1 WHERE id=800').run();
   db.prepare("UPDATE notification_channels SET usage='scheduled_scans' WHERE id=802").run();
@@ -219,7 +220,10 @@ test('editing invalidates a queued run and deactivating its owner stops automati
   scans.enqueueDue();
   const data = scans.list();
   expect(data.schedules[0].enabled).toBe(false);
-  expect(scans.history(created.body.id)).toHaveLength(1);
+  expect(scans.history(created.body.id)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ status: 'skipped', error: expect.stringContaining('eligible') }),
+    expect.objectContaining({ status: 'error', error: expect.stringContaining('settings changed') }),
+  ]));
 });
 
 test('secondary-only images are excluded before history pagination and shared images stay visible', async () => {
@@ -264,4 +268,42 @@ test('volume visibility keeps shared and unassigned volumes, and hides exclusive
   expect((await admin('get')(url + '&secondary=hide').expect(200)).body.map(volume => volume.name))
     .toEqual(['shared', 'unused', 'bind-source']);
   expect(listContainers).toHaveBeenCalledWith(hostId);
+});
+
+test('records missed schedule occurrences after an outage without replaying them', async () => {
+  const { body } = await admin('post')('/security-schedules').send(scheduleSettings).expect(201);
+  const started = Date.now();
+  scans.enqueueDue(new Date(started));
+  scans.enqueueDue(new Date(started + 10 * 60_000));
+  const history = scans.history(body.id);
+  expect(history.filter(run => run.status === 'queued')).toHaveLength(1);
+  expect(history.find(run => run.error?.includes('9 planned occurrence'))).toMatchObject({ status: 'skipped' });
+});
+
+test('retry sends the stored scan report without invoking the scanner again', async () => {
+  const { body } = await admin('post')('/security-schedules').send(scheduleSettings).expect(201);
+  jest.spyOn(docker, 'getDocker').mockReturnValue({ listContainers: async () => [] });
+  const send = jest.spyOn(notifications, 'send')
+    .mockRejectedValueOnce(Object.assign(new Error('Fixture refuses connection'), { details: { code: 'ECONNREFUSED' } }))
+    .mockResolvedValueOnce(undefined);
+  const run = scans.enqueueManual(body.id);
+  await scans.processNext();
+  expect(scans.getRun(run.id)).toMatchObject({ status: 'success', deliveryStatus: 'retry' });
+  await scans.processNext(new Date(Date.now() + 120_000));
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(scans.getRun(run.id)).toMatchObject({ status: 'success', deliveryStatus: 'sent', deliveryAttempts: 2 });
+  expect(docker.getDocker).toHaveBeenCalledTimes(1);
+});
+
+test('an uncertain provider acknowledgement does not trigger automatic resend', async () => {
+  const { body } = await admin('post')('/security-schedules').send(scheduleSettings).expect(201);
+  jest.spyOn(docker, 'getDocker').mockReturnValue({ listContainers: async () => [] });
+  const send = jest.spyOn(notifications, 'send')
+    .mockRejectedValueOnce(Object.assign(new Error('Fixture dropped acknowledgement'), { details: { code: 'ECONNRESET' } }));
+  const run = scans.enqueueManual(body.id);
+  await scans.processNext();
+  expect(scans.getRun(run.id)).toMatchObject({ deliveryStatus: 'unknown' });
+  await scans.processNext(new Date(Date.now() + 120_000));
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(() => scans.queueReportResend(run.id)).toThrow('requires confirmation');
 });

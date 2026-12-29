@@ -22,7 +22,7 @@ router.post('/bulk/run', requireAuth, requireRole('admin'), writeable, asyncHand
   if (req.body.action === 'prune' && !config.features.prune) {
     return res.status(403).json({ error: "Feature 'prune' is disabled" });
   }
-  const result = await fleet.run(req.body.action, req.body.host_ids);
+  const result = await fleet.run(req.body.action, req.body.host_ids, req.body.plan);
   auditService.log({
     userId: req.user.id, username: req.user.username,
     action: `fleet_bulk_${result.action}`, targetType: 'fleet',

@@ -31,6 +31,10 @@ const StorageBackupPanel = {
             <select class="form-control" id="storage-source-host" required>${hostOptions}</select></div>
           <div class="form-group"><label for="storage-source">${text('Volume or bind mount', 'Volum sau bind mount')}</label>
             <select class="form-control" id="storage-source" required></select></div>
+          <label class="form-check">
+            <input id="storage-quiet" type="checkbox" checked>
+            ${text('Require all Docker containers using this source to be stopped', 'Cere ca toate containerele Docker care folosesc sursa să fie oprite')}
+          </label>
           <button type="submit" class="btn btn-primary" disabled>${text('Create backup', 'Creează backup')}</button>
         </form>
         <p class="text-sm" id="storage-status" role="status"></p>
@@ -117,7 +121,8 @@ const StorageBackupPanel = {
     create.addEventListener('submit', event => {
       event.preventDefault();
       if (!source.value) return;
-      const input = { sourceHostId: sourceHost.value, source: JSON.parse(source.value) };
+      const requireInactive = el.querySelector('#storage-quiet').checked;
+      const input = { sourceHostId: sourceHost.value, source: { ...JSON.parse(source.value), requireInactive } };
       void run(text('Creating encrypted backup…', 'Se creează arhiva criptată…'),
         async () => poll(await Api.post(url(), input)), () => text('Backup created', 'Arhiva a fost creată'));
     });

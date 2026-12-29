@@ -1,6 +1,9 @@
 'use strict';
 
 const { getDb } = require('../db');
+const { createHash } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
+const pruneGuard = require('./docker-prune-guard');
 const dockerService = require('./docker');
 
 const ACTIONS = new Set(['restart', 'prune']);
@@ -40,6 +43,33 @@ function _restartCandidates(containers) {
     && !container.isSelf && !SYSTEM_CONTAINERS.has(container.name));
 }
 
+function fingerprint(hosts) {
+  const identity = hosts.map(host => [host.host_id, host.status, (host.container_ids || []).slice().sort()]);
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+async function readiness(hostId, id, deadline, signal) {
+  const target = dockerService.getDocker(hostId).getContainer(id);
+  let stableSince = 0;
+  let restartCount;
+  while (Date.now() < deadline) {
+    const { State: state, RestartCount: count } = await target.inspect({ abortSignal: signal });
+    if (state.Health?.Status === 'unhealthy' || state.Restarting || (restartCount != null && count !== restartCount)) {
+      throw new Error('Container failed its post-restart health check');
+    }
+    restartCount = count;
+    if (state.Running && !state.Paused) {
+      stableSince ||= Date.now();
+      if (state.Health?.Status === 'healthy') return 'healthy';
+      if ((!state.Health || state.Health.Status === 'none') && Date.now() - stableSince >= 2000) return 'running';
+    } else {
+      stableSince = 0;
+    }
+    await delay(500, undefined, { signal });
+  }
+  throw new Error('Container did not become ready before the verification deadline');
+}
+
 async function preview(action, hostIds) {
   action = _validateAction(action);
   const hosts = _resolveHosts(hostIds);
@@ -51,40 +81,58 @@ async function preview(action, hostIds) {
         return {
           host_id: host.id, host_name: host.name, status: 'ready',
           affected: candidates.length, detail: `${candidates.length} running container(s) will restart`,
-          containers: candidates.slice(0, 25).map(container => container.name),
+          containers: candidates.map(container => container.name),
+          container_ids: candidates.map(container => container.id),
         };
       }
+      await pruneGuard.assertPruneEligible(dockerService.getDocker(host.id));
       const stopped = containers.filter(container => container.state !== 'running').length;
       const usage = await dockerService.getDiskUsage(host.id).catch(() => null);
       return {
         host_id: host.id, host_name: host.name, status: 'ready', affected: stopped,
         detail: `Prune unused containers, images, networks, and build cache; volumes are preserved`,
-        reclaimable_bytes: Number(usage?.BuildCache?.reduce?.((sum, item) => sum + (item.Size || 0), 0) || 0),
+        reclaimable_bytes: Array.isArray(usage?.BuildCache)
+          ? usage.BuildCache.filter(item => item.InUse === false && item.Shared === false).reduce((sum, item) => sum + (item.Size || 0), 0)
+          : null,
       };
     } catch (err) {
-      return { host_id: host.id, host_name: host.name, status: 'unreachable', affected: 0, error: err.message };
+      return { host_id: host.id, host_name: host.name, status: err.status === 409 ? 'blocked' : 'unreachable', affected: 0, error: err.message };
     }
   }));
-  return { action, hosts: results, ready: results.filter(result => result.status === 'ready').length };
+  return { action, plan: fingerprint(results), hosts: results, ready: results.filter(result => result.status === 'ready').length };
 }
 
-async function run(action, hostIds) {
+async function run(action, hostIds, plan) {
   action = _validateAction(action);
   const hosts = _resolveHosts(hostIds);
+  const reviewed = await preview(action, hostIds);
+  if (typeof plan !== 'string' || reviewed.plan !== plan || reviewed.ready !== hosts.length) {
+    throw Object.assign(new Error('Fleet targets or prerequisites changed. Review a new preview before execution.'), { status: 409 });
+  }
   const results = await Promise.all(hosts.map(async host => {
     try {
       if (action === 'restart') {
-        const candidates = _restartCandidates(await dockerService.listContainers(host.id));
+        const target = reviewed.hosts.find(item => item.host_id === host.id);
         const containers = [];
-        for (const candidate of candidates) {
+        const end = Date.now() + 230000;
+        let blocked = false;
+        for (const [i, id] of target.container_ids.entries()) {
+          const name = target.containers[i];
+          if (blocked || Date.now() >= end) {
+            containers.push({ name, status: 'skipped', error: 'Remaining restarts stopped after failed verification or time limit' });
+            continue;
+          }
           try {
-            await dockerService.containerAction(candidate.id, 'restart', host.id);
-            containers.push({ name: candidate.name, status: 'success' });
+            await dockerService.containerAction(id, 'restart', host.id);
+            const deadline = Math.min(end, Date.now() + 45000);
+            const readinessStatus = await readiness(host.id, id, deadline, AbortSignal.timeout(Math.max(1, deadline - Date.now())));
+            containers.push({ name, status: 'success', readiness: readinessStatus });
           } catch (err) {
-            containers.push({ name: candidate.name, status: 'failed', error: err.message });
+            blocked = true;
+            containers.push({ name, status: 'failed', error: err.message });
           }
         }
-        const failures = containers.filter(container => container.status === 'failed').length;
+        const failures = containers.filter(container => container.status !== 'success').length;
         return {
           host_id: host.id, host_name: host.name,
           status: failures ? (failures === containers.length ? 'failed' : 'partial') : 'success',

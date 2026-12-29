@@ -16,6 +16,15 @@ const WhatsNewPage = {
   // moves those entries into a new numbered release.
   _releases: [
     {
+      version: '8.98.1', date: '2026-12-29', title: 'Recovery and operational reliability',
+      changes: [
+        { type: 'fix', text: 'Restore large and encrypted database backups with validation and startup rollback. Local Database Copies includes recovery copies and keeps three scheduled copies.' },
+        { type: 'fix', text: 'Fleet restarts verify exact targets and readiness. Prune previews explain protections. Template deploys preserve previous containers through replacement checks.' },
+        { type: 'improvement', text: 'Scheduled scans show skipped runs, rotate image coverage, and can retry report delivery. Log Forwarding preserves pending batches across restarts.' },
+        { type: 'fix', text: 'AI Compute loads panels independently. Image update badges track running image IDs and the dashboard exposes unavailable host checks.' },
+      ],
+    },
+    {
       version: '8.98.0', date: '2026-12-15', title: 'Fleet-wide image update detection',
       changes: [
         { type: 'feature', text: 'Fleet-wide image update detection: Docker Dash now periodically compares the digest of every in-use image with its registry, per host, and shows an "Update" badge in the containers list, an "Only with updates" filter, and an "Images with updates" dashboard card (only when there is something to act on). The per-row arrow button runs the existing Safe Update flow (pull → CVE scan → replace behind a health gate) — nothing is ever updated automatically. Notifications are deduplicated per image and digest, surviving restarts, and the first check only records a baseline instead of flooding your channels. Silence individual images with the settings ignore list or the com.docker-dash.update.ignore=true container label; local builds and digest-pinned images show as "unknown". Admins configure the interval (default 6h) in Settings → System.' },

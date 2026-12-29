@@ -2,6 +2,13 @@
 
 All notable changes to Docker Dash are documented here.
 
+## [8.98.1] - 2026-12-29 — Recovery and operational reliability
+
+- Restore large SQLite backups and encrypted copies through bounded uploads. Validate before replacing the database, keep a recovery copy, and restore the previous database if startup is interrupted. Retain the three newest daily copies across both backup formats.
+- Review exact fleet restart targets, verify readiness after each restart, and flag protected cleanup before pruning. Keep previous template containers until their replacements are verified and reconcile interrupted previews.
+- Record skipped scheduled scans, rotate image coverage, and retry confirmed transient report delivery failures. Preserve log batches and source cursors across restarts and retry only rejected Elasticsearch entries.
+- Load independent AI Compute panels as their data arrives. Compare updates against the image each container runs, expose host check failures, and retry notification delivery per channel.
+
 ## [8.98.0] - 2026-12-15 — Fleet-wide image update detection
 
 - Fleet-wide image update detection: a periodic leader-only job (default

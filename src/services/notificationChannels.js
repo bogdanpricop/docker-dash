@@ -301,6 +301,10 @@ class NotificationChannelService {
     }
   }
 
+  generalRecipientIds() {
+    return getDb().prepare(`SELECT id ${generalChannels}`).all().map(row => row.id);
+  }
+
   async sendToAll(message) {
     const db = getDb();
     const channels = db.prepare(`SELECT * ${generalChannels}`).all();

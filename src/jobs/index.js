@@ -387,94 +387,17 @@ function startAll() {
       }
   })));
 
-  // Daily database backup at 02:00
-  jobs.push(cron.schedule('0 2 * * *', _m('daily-backup', () => {
-      const db = getDb();
-      const path = require('path');
-      const fss = require('fs');
+  jobs.push(cron.schedule('*/10 * * * *', _m('database-restore-upload-expiry', () => {
+    require('../services/database-restore').expireUpload();
+  })));
 
-      // FIX #29: Write to /data/backups/ subdir
-      const backupDir = path.join(process.env.DATA_DIR || '/data', 'backups');
-      if (!fss.existsSync(backupDir)) {
-        fss.mkdirSync(backupDir, { recursive: true });
-      }
-
-      const ts = new Date().toISOString().replace(/[:.]/g, '-').substring(0, 10);
-      const encKey = process.env.BACKUP_ENCRYPTION_KEY;
-      const useEnc = encKey && encKey.length >= 32;
-      const baseName = `backup-daily-${ts}.db${useEnc ? '.enc' : ''}`;
-      const backupPath = path.join(backupDir, baseName);
-
-      // FIX #29: Disk-space check before backup
-      const dbPath = process.env.DB_PATH || '/data/docker-dash.db';
-      let dbSize = 0;
-      try { dbSize = fss.statSync(dbPath).size; } catch { /* DB may be :memory: */ }
-
-      if (dbSize > 0) {
-        let freeBytes = Infinity;
-        try {
-          const stats = fss.statfsSync(backupDir);
-          freeBytes = stats.bfree * stats.bsize;
-        } catch {
-          // statfsSync not available (Node < 18.15) — skip check
-        }
-        if (freeBytes < dbSize * 2) {
-          log.warn('Daily backup skipped: insufficient disk space', {
-            required: dbSize * 2,
-            available: freeBytes,
-          });
-          return;
-        }
-      }
-
-      // Write backup to temp path first, then finalize
-      const tempPath = backupPath + '.tmp';
-      const encryptedTempPath = tempPath + '.enc';
-
-      db.backup(tempPath).then(async () => {
-        try {
-          if (useEnc) {
-            // Security (2026-12 audit H6): versioned format with a real KDF —
-            // async scrypt over the per-file salt. The old format derived the
-            // key as a bare sha256(key) and never used the salt it wrote.
-            const { encryptBackup } = require('../utils/backup-crypto');
-            const plain = fss.readFileSync(tempPath);
-            const out = await encryptBackup(plain, encKey);
-            fss.writeFileSync(encryptedTempPath, out, { mode: 0o600 });
-            fss.renameSync(encryptedTempPath, backupPath);
-            fss.unlinkSync(tempPath);
-          } else {
-            fss.renameSync(tempPath, backupPath);
-          }
-
-          // FIX #29: chmod 600
-          try { fss.chmodSync(backupPath, 0o600); } catch { /* Windows — ignore */ }
-
-          const stat = fss.statSync(backupPath);
-          log.info('Daily backup completed', { path: backupPath, size: stat.size, encrypted: !!useEnc });
-
-          // Keep only last 7 daily backups
-          const ext = useEnc ? '.db.enc' : '.db';
-          const backups = fss.readdirSync(backupDir)
-            .filter(f => f.startsWith('backup-daily-') && f.endsWith(ext))
-            .sort()
-            .reverse();
-          for (const old of backups.slice(7)) {
-            fss.unlinkSync(path.join(backupDir, old));
-            log.debug('Old backup removed', { file: old });
-          }
-
-          // v8.2.0 — push to pCloud target if configured (best-effort, async)
-          if (config.pcloud && config.pcloud.enabled) {
-            require('../services/pcloud-backup').uploadDbBackup({ trigger: 'cron' })
-              .catch(err => log.error('pCloud DB upload failed', err.message));
-          }
-        } catch (e) {
-          log.error('Daily backup post-processing failed', e.message);
-          try { fss.unlinkSync(tempPath); } catch { /* cleanup */ }
-          try { fss.unlinkSync(encryptedTempPath); } catch { /* cleanup */ }
-        }
-      }).catch(e => log.error('Daily backup failed', e.message));
+  // Daily database backup at 02:00.
+  jobs.push(cron.schedule('0 2 * * *', _m('daily-backup', async () => {
+    await require('../services/daily-database-backup').createDailyCopy(getDb());
+    if (config.pcloud?.enabled) {
+      require('../services/pcloud-backup').uploadDbBackup({ trigger: 'cron' })
+        .catch(err => log.error('pCloud DB upload failed', err.message));
+    }
   })));
 
   // Claim the minute in SQLite before calling Docker. A failed lookup

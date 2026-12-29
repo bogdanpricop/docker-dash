@@ -13,6 +13,7 @@ process.env.DATA_DIR = testDataDir;
 const { getDb, closeDb } = require('../db');
 const dockerService = require('../services/docker');
 const fleet = require('../services/fleet-operations');
+const pruneGuard = require('../services/docker-prune-guard');
 
 const HOST_A = 6301;
 const HOST_B = 6302;
@@ -60,7 +61,8 @@ describe('fleet operation validation and preview', () => {
     jest.spyOn(dockerService, 'listContainers').mockResolvedValue([
       { id: 'a', name: 'old', state: 'exited' },
     ]);
-    jest.spyOn(dockerService, 'getDiskUsage').mockResolvedValue({ BuildCache: [{ Size: 2048 }] });
+    jest.spyOn(pruneGuard, 'assertPruneEligible').mockResolvedValue();
+    jest.spyOn(dockerService, 'getDiskUsage').mockResolvedValue({ BuildCache: [{ Size: 2048, InUse: false, Shared: false }, { Size: 500, InUse: true }] });
     const result = await fleet.preview('prune', [HOST_A]);
     expect(result.hosts[0].detail).toContain('volumes are preserved');
     expect(result.hosts[0].reclaimable_bytes).toBe(2048);
@@ -76,18 +78,45 @@ describe('fleet execution and health history', () => {
     jest.spyOn(dockerService, 'containerAction')
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('restart failed'));
-    const result = await fleet.run('restart', [HOST_A]);
+    jest.spyOn(dockerService, 'getDocker').mockReturnValue({ getContainer: () => ({ inspect: async () => ({ State: { Running: true, Health: { Status: 'healthy' } } }) }) });
+    const { plan } = await fleet.preview('restart', [HOST_A]);
+    const result = await fleet.run('restart', [HOST_A], plan);
     expect(result.status).toBe('partial');
     expect(result.hosts[0]).toMatchObject({ status: 'partial', affected: 1, failures: 1 });
   });
 
   it('runs prune with destructive volume removal disabled', async () => {
     const prune = jest.spyOn(dockerService, 'prune').mockResolvedValue({ SpaceReclaimed: 4096 });
-    const result = await fleet.run('prune', [HOST_A]);
+    jest.spyOn(pruneGuard, 'assertPruneEligible').mockResolvedValue();
+    jest.spyOn(dockerService, 'listContainers').mockResolvedValue([]);
+    jest.spyOn(dockerService, 'getDiskUsage').mockResolvedValue({});
+    const { plan } = await fleet.preview('prune', [HOST_A]);
+    const result = await fleet.run('prune', [HOST_A], plan);
     expect(prune).toHaveBeenCalledWith({
       containers: true, images: true, networks: true, buildCache: true, volumes: false,
     }, HOST_A);
     expect(result.hosts[0].reclaimed_bytes).toBe(4096);
+  });
+
+  it('rejects changed restart targets before issuing any command', async () => {
+    const containers = jest.spyOn(dockerService, 'listContainers').mockResolvedValue([{ id: 'a', name: 'api', state: 'running' }]);
+    const action = jest.spyOn(dockerService, 'containerAction').mockResolvedValue();
+    const { plan } = await fleet.preview('restart', [HOST_A]);
+    containers.mockResolvedValue([{ id: 'a', name: 'api', state: 'running' }, { id: 'b', name: 'another', state: 'running' }]);
+    await expect(fleet.run('restart', [HOST_A], plan)).rejects.toMatchObject({ status: 409 });
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it('stops remaining restarts when Docker accepts a restart but readiness fails', async () => {
+    jest.spyOn(dockerService, 'listContainers').mockResolvedValue([
+      { id: 'a', name: 'api', state: 'running' }, { id: 'b', name: 'worker', state: 'running' },
+    ]);
+    const action = jest.spyOn(dockerService, 'containerAction').mockResolvedValue();
+    jest.spyOn(dockerService, 'getDocker').mockReturnValue({ getContainer: () => ({ inspect: async () => ({ State: { Running: true, Health: { Status: 'unhealthy' } } }) }) });
+    const { plan } = await fleet.preview('restart', [HOST_A]);
+    const result = await fleet.run('restart', [HOST_A], plan);
+    expect(result.hosts[0].containers.map(row => row.status)).toEqual(['failed', 'skipped']);
+    expect(action).toHaveBeenCalledTimes(1);
   });
 
   it('records five-minute fleet health snapshots and returns history', () => {

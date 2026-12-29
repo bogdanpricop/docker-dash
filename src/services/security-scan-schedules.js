@@ -9,7 +9,7 @@ const emailReport = require('./security-scan-email-report');
 const policy = require('./provider-operations/policy');
 const config = require('../config');
 const httpUrl = require('../utils/http-url');
-const { nextScheduleRuns, cronMatchesNow } = require('../utils/schedule-cron');
+const { nextScheduleRuns, compileScheduleCron } = require('../utils/schedule-cron');
 const { isDockerCompatible } = require('../utils/host-id');
 
 const MAX_SCHEDULES = 50;
@@ -53,9 +53,10 @@ function projectRun(row, includeReport = false) {
   const summary = report?.summary ?? (row.summary_json ? JSON.parse(row.summary_json) : null);
   return {
     id: row.id, scheduleId: row.schedule_id, hostId: row.host_id, hostName: row.host_name,
-    kind: row.kind, trigger: row.trigger, status: row.status, queuedAt: row.queued_at,
+    kind: row.kind, trigger: row.trigger, status: row.skip_reason ? 'skipped' : row.status, queuedAt: row.queued_at,
     startedAt: row.started_at, finishedAt: row.finished_at, error: row.error,
     deliveryStatus: row.delivery_status, deliveryError: row.delivery_error, reportFormat: row.report_format,
+    deliveryAttempts: row.delivery_attempts, deliveryRetryAt: row.delivery_retry_at, canResend: !!row.channel_id && !row.skip_reason,
     summary, ...(includeReport ? { report } : {}),
   };
 }
@@ -167,26 +168,51 @@ function enqueueManual(id, now = new Date()) {
   }).immediate();
 }
 
+function recordOmission(db, schedule, host, date, reason, finish) {
+  db.prepare("INSERT INTO security_scan_runs (" +
+    "schedule_id,host_id,host_name,kind,image_scope,scanner,channel_id,delivery_status,trigger,status,queued_at,finished_at,error,skip_reason,report_format" +
+    ") VALUES (?,?,?,?,?,?,?,'none','automatic','error',?,?,?,?,?)").run(
+    schedule.id, host?.id ?? null, host?.name || 'Removed host', schedule.kind, schedule.image_scope,
+    schedule.scanner, schedule.channel_id, date.toISOString(), finish.toISOString(), reason, reason, schedule.report_format);
+}
+
 function enqueueDue(now = new Date()) {
   if (config.features.readOnly) return;
   const db = getDb();
   const slot = Math.floor(now.getTime() / 60_000);
-  const due = db.prepare("SELECT * FROM security_scan_schedules WHERE enabled=1 AND (last_slot IS NULL OR last_slot < ?)").all(slot);
-  for (const row of due) {
-    if (!cronMatchesNow(row.cron, now)) continue;
-    db.transaction(() => {
-      const schedule = db.prepare('SELECT * FROM security_scan_schedules WHERE id=? AND enabled=1 AND (last_slot IS NULL OR last_slot < ?)').get(row.id, slot);
-      if (!schedule || !cronMatchesNow(schedule.cron, now)) return;
-      const host = db.prepare('SELECT id,name,is_active,daemon_type FROM docker_hosts WHERE id=?').get(schedule.host_id);
-      if (!ownerAllowed(db, schedule.owner_id) || !host || !isDockerCompatible(host.daemon_type)) {
-        db.prepare('UPDATE security_scan_schedules SET enabled=0 WHERE id=?').run(schedule.id);
-        return;
+  db.transaction(() => {
+    const clock = db.prepare('SELECT last_slot FROM security_scan_clock WHERE id=1').get();
+    if (clock?.last_slot >= slot) return;
+    const windowStart = Math.max(clock ? clock.last_slot + 1 : slot, slot - 1440);
+    const due = db.prepare("SELECT * FROM security_scan_schedules WHERE enabled=1 AND (last_slot IS NULL OR last_slot < ?)").all(slot);
+    const getHost = db.prepare('SELECT id,name,is_active,daemon_type FROM docker_hosts WHERE id=?');
+    const markSlot = db.prepare('UPDATE security_scan_schedules SET last_slot=? WHERE id=?');
+    for (const schedule of due) {
+      const matches = compileScheduleCron(schedule.cron);
+      if (!matches) continue;
+      const dueNow = matches(now);
+      const host = getHost.get(schedule.host_id);
+      let missed = 0, last;
+      const created = Math.floor(Date.parse(schedule.created_at) / 60_000);
+      for (let minute = Math.max(windowStart, Number.isFinite(created) ? created : windowStart, (schedule.last_slot ?? -1) + 1); minute < slot; minute++) {
+        const date = new Date(minute * 60_000);
+        if (matches(date)) { last = date; missed++; }
       }
-      if (!host.is_active || !policy.evaluate({ providerType: host.daemon_type, hostId: host.id, at: now }).allowed) return;
-      db.prepare('UPDATE security_scan_schedules SET last_slot=? WHERE id=?').run(slot, schedule.id);
-      enqueue(db, schedule, host, 'automatic', now);
-    }).immediate();
-  }
+      if (missed) recordOmission(db, schedule, host, last,
+        'Scheduler was inactive during ' + missed + ' planned occurrence(s) in the last 24 hours.', now);
+      if (!dueNow) continue;
+      markSlot.run(slot, schedule.id);
+      if (!ownerAllowed(db, schedule.owner_id) || !host || !isDockerCompatible(host.daemon_type)) {
+        recordOmission(db, schedule, host, now, 'Schedule owner or target is no longer eligible.', now);
+        db.prepare('UPDATE security_scan_schedules SET enabled=0 WHERE id=?').run(schedule.id);
+      } else if (!host.is_active || !policy.evaluate({ providerType: host.daemon_type, hostId: host.id, at: now }).allowed) {
+        recordOmission(db, schedule, host, now, 'Target is inactive or its operation policy disallows this scan.', now);
+      } else if (!enqueue(db, schedule, host, 'automatic', now)) {
+        recordOmission(db, schedule, host, now, 'Another run for this schedule was already queued or running.', now);
+      }
+    }
+    db.prepare('INSERT INTO security_scan_clock(id,last_slot) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET last_slot=excluded.last_slot').run(slot);
+  }).immediate();
 }
 
 function claimRun(db, now) {
@@ -197,7 +223,7 @@ function claimRun(db, now) {
       "delivery_status=CASE WHEN delivery_status='pending' THEN 'unknown' ELSE delivery_status END" +
       " WHERE status='running' AND started_at < ?").run(stamp, stale);
     db.prepare("UPDATE security_scan_runs SET delivery_status='unknown', delivery_error='Delivery outcome could not be confirmed'" +
-      " WHERE status IN ('success','partial','error') AND delivery_status='sending' AND finished_at < ?").run(stale);
+      " WHERE status IN ('success','partial','error') AND delivery_status='sending' AND COALESCE(delivery_started_at,finished_at) < ?").run(stale);
     if (db.prepare("SELECT 1 FROM security_scan_runs WHERE status='running'").get()) return null;
     const run = db.prepare("SELECT * FROM security_scan_runs WHERE status='queued' ORDER BY id LIMIT 1").get();
     if (!run) return null;
@@ -223,11 +249,18 @@ async function imageReport(docker, run, host, deadline) {
   const running = run.image_scope === 'running';
   const inventory = running ? await docker.listContainers({ all: false }) : await docker.listImages({ all: false });
   const targets = selectedImages(running ? inventory.filter(container => container.State === 'running') : inventory);
+  const db = getDb();
+  const last = new Map(db.prepare('SELECT image_id,last_attempt FROM security_scan_image_coverage WHERE schedule_id=?').all(run.schedule_id)
+    .map(row => [row.image_id, row.last_attempt]));
+  targets.sort((a, b) => (last.get(a.id || a.name) ?? 0) - (last.get(b.id || b.name) ?? 0));
+  const track = db.prepare('INSERT INTO security_scan_image_coverage(schedule_id,image_id,last_attempt) VALUES(?,?,?) ' +
+    'ON CONFLICT(schedule_id,image_id) DO UPDATE SET last_attempt=excluded.last_attempt');
   const summary = { selected: targets.length, scanned: 0, failed: 0, skipped: 0,
     total: 0, fixable: 0, critical: 0, high: 0, medium: 0, low: 0 };
   const images = [];
   for (const image of targets.slice(0, MAX_IMAGES)) {
     if (Date.now() >= deadline || !policy.evaluate({ providerType: host.daemon_type, hostId: host.id }).allowed) break;
+    track.run(run.schedule_id, image.id || image.name, run.id);
     try {
       if (!IMAGE_ID.test(image.id || '')) throw new Error('Docker did not provide an immutable image ID');
       const scan = await imageScans.scanAndSave(docker, image.id, image.name, run.scanner, host.id, { runId: run.id });
@@ -244,7 +277,7 @@ async function imageReport(docker, run, host, deadline) {
   }
   summary.skipped = summary.selected - summary.scanned - summary.failed;
   const status = summary.failed || summary.skipped ? (summary.scanned ? 'partial' : 'error') : 'success';
-  return { status, report: { summary, images } };
+  return { status, report: { summary, images, skippedImages: targets.slice(images.length, images.length + MAX_IMAGES).map(image => image.name) } };
 }
 
 async function cisReport(docker, deadline) {
@@ -273,10 +306,9 @@ function notificationMessage(run, result) {
 }
 
 async function deliver(db, run, result) {
-  if (run.delivery_status !== 'pending') return;
-  const current = db.prepare('SELECT channel_id,delivery_status,finished_at FROM security_scan_runs WHERE id=?').get(run.id);
+  const current = db.prepare('SELECT channel_id,delivery_status,delivery_attempts,finished_at FROM security_scan_runs WHERE id=?').get(run.id);
   if (!current || current.delivery_status !== 'sending') return;
-  let status = 'sent', error = null;
+  let status = 'sent', error = null, retryAt = null;
   try {
     if (!current.channel_id) throw fail('The selected notification channel was deleted');
     const message = notificationMessage(run, result);
@@ -293,19 +325,56 @@ async function deliver(db, run, result) {
     }
     await notifications.send(current.channel_id, message, { diagnostics: true, usage: 'scheduled_scans' });
   } catch (cause) {
-    status = 'error';
+    const details = cause.details || {};
+    const retryable = ['ECONNREFUSED','EAI_AGAIN','ENETUNREACH','EHOSTUNREACH'].includes(details.code)
+      || details.httpStatus === 429 || (details.smtpStatus >= 400 && details.smtpStatus < 500);
+    status = retryable && current.delivery_attempts < 3 ? 'retry' : 'error';
+    if (status === 'retry') retryAt = new Date(Date.now() + Math.max(current.delivery_attempts * 60_000,
+      Math.min(3600, details.retryAfterSeconds || 0) * 1000)).toISOString();
+    if (['ECONNRESET','ETIMEDOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT'].includes(details.code)) status = 'unknown';
     error = cause.details?.reason || (cause.status === 400 || cause.status === 404
       ? (run.report_format === 'detailed' ? 'The email channel is unavailable for detailed scheduled reports' : 'The selected channel is unavailable or incomplete')
       : 'Notification delivery failed');
   }
-  db.prepare("UPDATE security_scan_runs SET delivery_status=?,delivery_error=? WHERE id=? AND delivery_status='sending'").run(status, error, run.id);
+  db.prepare("UPDATE security_scan_runs SET delivery_status=?,delivery_error=?,delivery_retry_at=? WHERE id=? AND delivery_status='sending'")
+    .run(status, error, retryAt, run.id);
+}
+
+function queueReportResend(id, allowUncertain = false) {
+  const db = getDb();
+  const state = db.prepare("SELECT r.*,s.owner_id FROM security_scan_runs r JOIN security_scan_schedules s ON s.id=r.schedule_id WHERE r.id=?").get(id);
+  if (!state || !state.channel_id || state.skip_reason || !ownerAllowed(db, state.owner_id)) throw fail('Report is not available for delivery', 404);
+  if (!['error', 'retry', ...(allowUncertain ? ['unknown'] : [])].includes(state.delivery_status)) {
+    throw fail('This report is not eligible for retry, or its uncertain delivery requires confirmation', 409);
+  }
+  const changed = db.prepare("UPDATE security_scan_runs SET delivery_status='retry',delivery_attempts=0,delivery_retry_at=? WHERE id=? AND delivery_status=?")
+    .run(new Date().toISOString(), id, state.delivery_status);
+  if (!changed.changes) throw fail('Report delivery status changed. Refresh and retry.', 409);
+  return getRun(id);
+}
+
+async function processReportRetry(db, now) {
+  const stamp = now.toISOString();
+  const next = db.transaction(() => {
+    const run = db.prepare("SELECT r.*,s.owner_id FROM security_scan_runs r JOIN security_scan_schedules s ON s.id=r.schedule_id " +
+      "WHERE r.delivery_status='retry' AND r.delivery_retry_at <= ? ORDER BY r.delivery_retry_at LIMIT 1").get(stamp);
+    if (!run) return null;
+    if (!ownerAllowed(db, run.owner_id)) {
+      db.prepare("UPDATE security_scan_runs SET delivery_status='error',delivery_error='Schedule owner is no longer eligible' WHERE id=?").run(run.id);
+      return null;
+    }
+    db.prepare("UPDATE security_scan_runs SET delivery_status='sending',delivery_started_at=?,delivery_attempts=delivery_attempts+1 WHERE id=?")
+      .run(stamp, run.id);
+    return run;
+  }).immediate();
+  if (next) await deliver(db, next, { status: next.status, report: next.report_json ? JSON.parse(next.report_json) : null });
 }
 
 async function processNext(now = new Date()) {
   if (config.features.readOnly) return;
   const db = getDb();
   const run = claimRun(db, now);
-  if (!run) return;
+  if (!run) { await processReportRetry(db, now); return; }
   let result, error = null;
   try {
     const schedule = db.prepare('SELECT owner_id FROM security_scan_schedules WHERE id=?').get(run.schedule_id);
@@ -321,13 +390,16 @@ async function processNext(now = new Date()) {
     error = cause.status >= 400 && cause.status < 500 ? cause.message : 'Could not scan the selected Docker host';
   }
   const saved = db.prepare("UPDATE security_scan_runs SET status=?,finished_at=?,report_json=?,error=?," +
+    " delivery_started_at=CASE WHEN delivery_status='pending' THEN ? ELSE delivery_started_at END," +
+    " delivery_attempts=CASE WHEN delivery_status='pending' THEN delivery_attempts+1 ELSE delivery_attempts END," +
     " delivery_status=CASE WHEN delivery_status='pending' THEN 'sending' ELSE delivery_status END" +
     " WHERE id=? AND status='running' AND started_at=?")
-    .run(result.status, new Date().toISOString(), result.report ? JSON.stringify(result.report) : null, error, run.id, run.started_at);
-  if (saved.changes) await deliver(db, run, result);
+    .run(result.status, new Date().toISOString(), result.report ? JSON.stringify(result.report) : null, error, new Date().toISOString(), run.id, run.started_at);
+  if (saved.changes && run.delivery_status === 'pending') await deliver(db, run, result);
+  await processReportRetry(db, now);
   db.prepare("DELETE FROM security_scan_runs WHERE schedule_id=? AND id NOT IN" +
     " (SELECT id FROM security_scan_runs WHERE schedule_id=? ORDER BY id DESC LIMIT 30)" +
-    " AND status NOT IN ('queued','running') AND delivery_status!='sending'").run(run.schedule_id, run.schedule_id);
+    " AND status NOT IN ('queued','running') AND delivery_status NOT IN ('sending','retry')").run(run.schedule_id, run.schedule_id);
 }
 
-module.exports = { list, save, remove, history, getRun, downloadImageReport, enqueueManual, enqueueDue, processNext };
+module.exports = { list, save, remove, history, getRun, downloadImageReport, enqueueManual, enqueueDue, processNext, queueReportResend };

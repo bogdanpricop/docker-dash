@@ -402,9 +402,11 @@ const DashboardPage = {
     const card = document.getElementById('image-updates-card');
     if (!card) return;
     const n = Number(data?.updates) || 0;
-    card.style.display = n > 0 ? '' : 'none';
+    const unavailable = Object.values(data?.byHost || {}).filter(host => host.error);
+    card.style.display = n > 0 || unavailable.length ? '' : 'none';
     const val = document.getElementById('image-updates-value');
-    if (val) val.textContent = String(n);
+    if (val) val.textContent = String(n) + (unavailable.length ? ' · ' + unavailable.length + ' host(s) unavailable' : '');
+    card.title = unavailable.map(host => host.error + (host.lastSuccessAt ? ' · last checked ' + new Date(host.lastSuccessAt).toLocaleString() : '')).join('\n');
   },
 
   _renderFleetHealth(data) {

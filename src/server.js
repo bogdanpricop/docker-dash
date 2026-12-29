@@ -289,6 +289,7 @@ if (process.env.DD_SHOW_SAMPLE_PLUGIN !== 'false') {
   app.use('/api/sample-feature', apiLimiter, require('./routes/sample-feature'));
 }
 
+app.use('/api/backup/restore', rateLimit(1200, 60 * 1000, 'database-restore'), require('./routes/database-restore'));
 app.use('/api', apiLimiter, require('./routes/misc'));
 
 // ─── Static Files ───────────────────────────────────────────
@@ -408,6 +409,10 @@ async function start() {
       passwordMaxAgeDays: config.security.passwordMaxAgeDays,
     });
   }
+
+  const databaseRestore = require('./services/database-restore');
+  await databaseRestore.prepareStartup();
+  app.locals.restartDatabase = () => shutdown('Database restore');
 
   // Initialize DB (runs migrations)
   const db = getDb();
@@ -654,6 +659,13 @@ async function start() {
 
   // Listen
   server.listen(config.app.port, config.app.host, () => {
+    try {
+      databaseRestore.confirmStartup();
+    } catch (error) {
+      log.error('Could not commit database restore after startup', error.message);
+      shutdown('Database restore activation failed');
+      return;
+    }
     log.info(`🐳 Docker Dash running`, {
       url: `http://${config.app.host}:${config.app.port}`,
       env: config.app.env,
@@ -663,7 +675,10 @@ async function start() {
 
 // ─── Graceful Shutdown ──────────────────────────────────────
 
+let shuttingDown = false;
 async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   log.info(`${signal} received, shutting down...`);
   require('./services/password-reset-delivery').stop();
 

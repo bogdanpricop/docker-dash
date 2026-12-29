@@ -611,6 +611,13 @@ async function closePullRequest(stackId, prNumber) {
 }
 
 async function reapExpired() {
+  const db = getDb();
+  const cutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  const interrupted = db.prepare("SELECT id FROM git_preview_environments WHERE status IN ('deleting','deploying') AND updated_at <= ?").all(cutoff);
+  const mark = db.prepare("UPDATE git_preview_environments SET status='error', last_error=?, updated_at=? WHERE id=? AND status IN ('deleting','deploying') AND updated_at <= ?");
+  for (const { id } of interrupted) {
+    if (!active.has(id)) mark.run('Preview operation was interrupted. Inspect the preview resources before retrying or cleaning up.', now(), id, cutoff);
+  }
   const rows = getDb().prepare(`SELECT id FROM git_preview_environments
     WHERE expires_at <= ? AND status NOT IN ('deleting','deploying') ORDER BY expires_at LIMIT 50`).all(now());
   const results = [];

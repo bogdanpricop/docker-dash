@@ -33,6 +33,13 @@ function recoveryContainer(container) {
     || desktopOperation || desktopHistory;
 }
 
+async function assertPruneEligible(docker) {
+  await assertNoPrune(docker);
+  if ((await docker.listContainers({ all: true })).some(recoveryContainer)) {
+    throw conflict('Container replacement, egress or Desktop Streamer release evidence is retained; reconcile it before pruning');
+  }
+}
+
 async function withPrune(docker, action) {
   // Reject known recovery work without briefly fencing its next operator.
   // The second inventory under the barrier still closes concurrent-start races.
@@ -107,4 +114,4 @@ async function withPrune(docker, action) {
   }
 }
 
-module.exports = { assertNoPrune, withPrune, recoveryContainer, NAME, LABEL, PROTECT_LABEL, CONTAINER_FILTERS };
+module.exports = { assertNoPrune, assertPruneEligible, withPrune, recoveryContainer, NAME, LABEL, PROTECT_LABEL, CONTAINER_FILTERS };

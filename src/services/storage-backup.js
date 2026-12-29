@@ -132,6 +132,17 @@ function bindSourceAllowed(source) {
     && path.posix.normalize(source) === source && !/\.sock(?:\/|$)/i.test(source);
 }
 
+async function assertNoActiveConsumers(docker, mount) {
+  const running = await docker.listContainers();
+  if (running.some(container => (container.Mounts || []).some(item => {
+    if (mount.Type === 'volume') return item.Type === 'volume' && item.Name === mount.Source;
+    if (item.Type !== 'bind') return false;
+    const source = item.Source;
+    if (typeof source !== 'string') return false;
+    return source === mount.Source || source.startsWith(mount.Source + '/') || mount.Source.startsWith(source + '/');
+  }))) throw failure('Running containers use this source. Stop them before the backup or choose a live file copy.', 409);
+}
+
 async function sourceMount(docker, input) {
   if (input?.type === 'volume' && typeof input.name === 'string' && volumePattern.test(input.name)) {
     await docker.getVolume(input.name).inspect();
@@ -172,6 +183,7 @@ async function create(host, input) {
     if (quota.count >= maxArchives || quota.bytes >= maxTotalBytes) throw failure('Storage backup quota reached', 413);
     const docker = dockerService.getDocker(host.id);
     const source = await sourceMount(docker, input);
+    if (input.requireInactive === true) await assertNoActiveConsumers(docker, source.mount);
     const id = generateToken(16);
     const final = archivePath(id);
     const partial = final + '.partial';
@@ -192,6 +204,7 @@ async function create(host, input) {
           pipeline(pack, archiveLimit(), cipher, fs.createWriteStream(partial, { mode: 0o600, flags: 'wx' }), { signal }),
         ]);
       });
+      if (input.requireInactive === true) await assertNoActiveConsumers(docker, source.mount);
       const { size } = await fsp.stat(partial);
       if (quota.bytes + size > maxTotalBytes) throw failure('Storage backup quota reached', 413);
       await fsp.rename(partial, final);

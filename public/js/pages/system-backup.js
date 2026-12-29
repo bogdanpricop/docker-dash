@@ -63,7 +63,7 @@ const SystemPageBackup = {
               <i class="fas fa-upload" style="font-size:32px;color:var(--red);margin-bottom:12px"></i>
               <h4>Restore Database</h4>
               <p class="text-muted text-sm" style="margin:8px 0">Upload a .db file to replace the current database. A safety backup is created first.</p>
-              <input type="file" id="db-restore-file" accept=".db,.sqlite,.sqlite3" style="display:none">
+              <input type="file" id="db-restore-file" accept=".db,.db.enc,.sqlite,.sqlite3" style="display:none">
               <button class="btn btn-sm btn-danger" id="db-restore-btn">
                 <i class="fas fa-upload"></i> Restore Database
               </button>
@@ -430,8 +430,8 @@ const SystemPageBackup = {
       if (!file) return;
 
       // Validate file extension
-      if (!file.name.endsWith('.db') && !file.name.endsWith('.sqlite') && !file.name.endsWith('.sqlite3')) {
-        Toast.error('Please select a .db, .sqlite, or .sqlite3 file');
+      if (!/\.(?:db(?:\.enc)?|sqlite3?)$/i.test(file.name)) {
+        Toast.error('Please select a .db, .db.enc, .sqlite, or .sqlite3 file');
         dbFileInput.value = '';
         return;
       }
@@ -444,40 +444,70 @@ const SystemPageBackup = {
           <p style="color:var(--red);margin-top:8px"><i class="fas fa-exclamation-triangle" style="margin-right:4px"></i>
           This will replace ALL current data (containers metadata, audit logs, settings, users, etc.).</p>
           <p class="text-muted text-sm" style="margin-top:8px">A safety backup of the current database will be created automatically before replacing.</p>
-          <p style="margin-top:8px"><strong>The application will restart after restore.</strong></p>
+          <p style="margin-top:8px"><strong>The application restarts after validating the backup and returns to the previous database if startup fails.</strong></p>
         </div>`,
         { danger: true, html: true, title: 'Review database restore', confirmText: 'Replace database', typeToConfirm: 'RESTORE' }
       );
       if (!ok) { dbFileInput.value = ''; return; }
 
+      const button = el.querySelector('#db-restore-btn');
+      const originalLabel = button.innerHTML;
+      let id;
+      let submitted = false;
+      button.disabled = true;
       try {
-        Toast.info('Reading database file...');
-        const base64 = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result.split(',')[1]);
-          reader.onerror = () => reject(new Error('Failed to read file'));
-          reader.readAsDataURL(file);
-        });
-
-        Toast.info('Uploading and restoring database...');
-        const result = await Api.restoreDatabase(base64);
-
-        if (result.ok) {
-          Toast.success('Database restored! Application is restarting...');
-          // Wait for the server to restart, then reload
-          setTimeout(() => {
-            const checkRestart = setInterval(async () => {
-              try {
-                await fetch('/api/health');
-                clearInterval(checkRestart);
-                window.location.reload();
-              } catch (_) { /* server still restarting */ }
-            }, 2000);
-          }, 2000);
+        const base = '/backup/restore/uploads';
+        const upload = await Api.post(base, { size: file.size, encrypted: /\.enc$/i.test(file.name) });
+        id = upload.id;
+        for (let offset = 0; offset < file.size;) {
+          const chunk = file.slice(offset, offset + upload.chunkBytes);
+          const headers = { 'Content-Type': 'application/octet-stream', 'X-Backup-Offset': String(offset) };
+          if (window.crypto?.subtle) {
+            const digest = await crypto.subtle.digest('SHA-256', await chunk.arrayBuffer());
+            headers['X-Backup-Sha256'] = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+          }
+          let result;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              result = await Api.request('PUT', base + '/' + id, null, { headers, body: chunk, signal: AbortSignal.timeout(300000) });
+              break;
+            } catch (error) {
+              if (attempt === 2 || (error.status && error.status < 500 && error.status !== 429)) throw error;
+              await new Promise(resolve => setTimeout(resolve, error.status === 429 ? 5000 : 1000));
+            }
+          }
+          offset = result.offset;
+          button.textContent = 'Uploading ' + Math.floor(offset / file.size * 100) + '%';
         }
+        await Api.post(base + '/' + id + '/commit');
+        submitted = true;
+        button.textContent = 'Validating backup…';
+        const deadline = Date.now() + 20 * 60 * 1000;
+        while (Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          let state;
+          try {
+            const response = await fetch('/api/backup/restore/' + id + '/status', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+            if (response.ok) state = await response.json();
+          } catch { /* the application may be restarting */ }
+          if (state?.phase === 'restored') {
+            Toast.success('Database restored and application restarted');
+            setTimeout(() => location.reload(), 1200);
+            return;
+          }
+          if (['failed', 'rolled_back', 'cancelled'].includes(state?.phase)) {
+            throw new Error(state.message || 'The database restore did not complete.');
+          }
+          if (['staged', 'activating', 'rolling_back'].includes(state?.phase)) button.textContent = 'Waiting for application startup…';
+        }
+        throw new Error('The operation did not confirm startup before the polling deadline.');
       } catch (err) {
-        Toast.error('Restore failed: ' + err.message);
+        if (id && !submitted) await Api.delete('/backup/restore/uploads/' + id).catch(() => {});
+        Toast.error('Restore status: ' + err.message);
+      } finally {
         dbFileInput.value = '';
+        button.innerHTML = originalLabel;
+        button.disabled = false;
       }
     });
   },
@@ -531,7 +561,7 @@ const SystemPageBackup = {
           <tbody>${files.map((file, index) => `<tr>${hasSelectable ? `<td>${file.revision
             ? `<input type="checkbox" data-select-local-copy="${index}" aria-label="${escape(selectLabel(file))}">` : ''}</td>` : ''}
           <td class="mono">${escape(file.name)}${file.encrypted ? ' <span class="badge">Encrypted</span>' : ''}</td>
-          <td>${escape(file.location || 'local')}</td><td>${Utils.formatBytes(file.size)}</td><td>${when(file.created)}</td>
+          <td>${escape(file.purpose === 'recovery' ? 'Pre-restore copy' : file.location || 'local')}</td><td>${Utils.formatBytes(file.size)}</td><td>${when(file.created)}</td>
           <td>${file.revision ? `<a class="btn btn-sm btn-secondary" data-download-local-copy href="${escape(downloadUrl(file))}" download
             aria-label="${escape('Download ' + file.name + ' (' + file.location + ')')}">Download</a>
           <button type="button" class="btn btn-sm btn-danger" data-delete-local-copy="${index}"

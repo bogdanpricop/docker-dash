@@ -4,54 +4,78 @@ const http = require('http');
 const https = require('https');
 const dgram = require('dgram');
 const net = require('net');
+const { createHash, randomUUID } = require('node:crypto');
 const { getDb } = require('../db');
-const { decrypt } = require('../utils/crypto');
+const { encrypt, decrypt } = require('../utils/crypto');
 const log = require('../utils/logger')('log-forwarder');
 const httpUrl = require('../utils/http-url');
 const { httpDiagnostic, networkDiagnostic } = require('../utils/notification-diagnostics');
 const config = require('../config');
 
-// ─── Batch buffer per forwarder ─────────────────────────
-const _buffers = new Map(); // forwarderId -> { lines: [], timer }
+// The queue and source cursor are committed together before reading more logs.
+const _buffers = new Map();
 const BATCH_SIZE = 100;
 const FLUSH_INTERVAL_MS = 5000;
 const MAX_BUFFERED_LINES = 1000;
-const MAX_RETRIES = 2;
+const MAX_TOTAL_LINES = 10000;
 
-/**
- * Add records from a container log stream to each enabled destination.
- */
-function ingestLines(lines) {
+function ingestLines(lines, checkpoint) {
   if (!lines.length || config.features.readOnly) return;
-  let forwarders;
-  try {
-    forwarders = getDb().prepare('SELECT id FROM log_forwarders WHERE enabled = 1').all();
-  } catch { return; }
-
-  for (const { id } of forwarders) {
-    if (!_buffers.has(id)) _buffers.set(id, { lines: [], retries: 0, dropped: 0 });
-    const buffer = _buffers.get(id);
-    const room = MAX_BUFFERED_LINES - buffer.lines.length;
-    buffer.lines.push(...lines.slice(0, room));
-    buffer.dropped += Math.max(0, lines.length - room);
-    schedule(id, buffer);
-  }
+  const db = getDb();
+  const destinationIds = db.transaction(() => {
+    const rows = db.prepare('SELECT id FROM log_forwarders WHERE enabled = 1').all();
+    const count = db.prepare('SELECT COUNT(*) AS n FROM log_forwarder_queue WHERE forwarder_id=?');
+    const insert = db.prepare('INSERT OR IGNORE INTO log_forwarder_queue(forwarder_id,event_id,payload) VALUES(?,?,?)');
+    let globalRoom = Math.max(0, MAX_TOTAL_LINES - db.prepare('SELECT COUNT(*) AS n FROM log_forwarder_queue').get().n);
+    const payloads = lines.map(line => {
+      const eventId = line.eventId || randomUUID();
+      return { eventId, payload: encrypt(JSON.stringify({ ...line, eventId })) };
+    });
+    for (const { id } of rows) {
+      const room = Math.max(0, Math.min(globalRoom, MAX_BUFFERED_LINES - count.get(id).n));
+      for (const row of payloads.slice(0, room)) globalRoom -= insert.run(id, row.eventId, row.payload).changes;
+      if (payloads.length > room) {
+        const reason = 'Log forwarding queue reached its limit';
+        const dropped = payloads.length - room;
+        db.prepare('UPDATE log_forwarders SET last_delivery_error_at=?,last_delivery_error_json=? WHERE id=?')
+          .run(new Date().toISOString(), JSON.stringify({ reason, dropped }), id);
+        log.warn(reason, { forwarderId: id, dropped });
+      }
+    }
+    if (checkpoint && rows.length) db.prepare('INSERT INTO log_forwarder_cursors(host_id,container_id,state,updated_at) VALUES(?,?,?,?)' +
+      ' ON CONFLICT(host_id,container_id) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at')
+      .run(checkpoint.hostId, checkpoint.id, JSON.stringify(checkpoint.cursors), Date.now());
+    return rows.map(({ id }) => id);
+  }).immediate();
+  for (const id of destinationIds) schedule(id, lines.length >= BATCH_SIZE ? 0 : undefined);
 }
 
-function schedule(id, buffer, retryDelay) {
-  if (buffer.sending || !buffer.lines.length) return;
-  const delay = retryDelay ?? (buffer.lines.length >= BATCH_SIZE ? 0 : FLUSH_INTERVAL_MS);
-  if (buffer.timer && (buffer.retries || buffer.immediate || delay > 0)) return;
+function resume() {
+  const db = getDb();
+  const rows = db.prepare('SELECT DISTINCT q.forwarder_id AS id FROM log_forwarder_queue q JOIN log_forwarders f ON f.id=q.forwarder_id WHERE f.enabled=1').all();
+  for (const { id } of rows) schedule(id);
+}
+
+function schedule(id, wait) {
+  if (config.features.readOnly) return;
+  if (!_buffers.has(id)) _buffers.set(id, {});
+  const buffer = _buffers.get(id);
+  if (buffer.sending || (buffer.timer && (wait !== 0 || buffer.backoff))) return;
   clearTimeout(buffer.timer);
-  buffer.immediate = delay === 0;
+  buffer.backoff = wait >= FLUSH_INTERVAL_MS;
   buffer.timer = setTimeout(() => {
-    buffer.timer = undefined;
-    void flush(id, buffer);
-  }, delay).unref();
+    buffer.timer = null;
+    flush(id, buffer).catch(error => log.error('Log queue flush failed', { forwarderId: id, error: error.code }));
+  }, wait ?? FLUSH_INTERVAL_MS).unref();
+}
+
+function eventIdentity(entry, record, ordinal) {
+  return createHash('sha256').update(JSON.stringify([entry.hostId, entry.id, record.stream, record.timestamp, ordinal, record.line])).digest('hex');
 }
 
 function retryable(error) {
   const status = error.details?.httpStatus;
+  if (error.retryItems?.size) return true;
   return status === 408 || status === 429 || status >= 500 ||
     ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH'].includes(error.code);
 }
@@ -81,55 +105,45 @@ function recordDelivery(destination, buffer, details, now) {
 }
 
 async function flush(id, buffer) {
-  if (_buffers.get(id) !== buffer || buffer.sending || !buffer.lines.length) return;
+  if (_buffers.get(id) !== buffer || buffer.sending) return;
   buffer.sending = true;
-  let retryDelay, lines, destination;
+  let retryDelay, rows, lines, destination;
   try {
-    destination = !config.features.readOnly &&
-      getDb().prepare('SELECT * FROM log_forwarders WHERE id = ? AND enabled = 1').get(id);
-    if (!destination) { discardBuffer(id); return; }
-    lines = buffer.lines.splice(0, BATCH_SIZE);
-    if (buffer.dropped) {
-      log.warn('Log forwarding queue reached its limit', { forwarderId: id, dropped: buffer.dropped });
-      buffer.dropped = 0;
-    }
+    const db = getDb();
+    destination = !config.features.readOnly && db.prepare('SELECT * FROM log_forwarders WHERE id=? AND enabled=1').get(id);
+    if (!destination) return;
+    rows = db.prepare('SELECT id,payload,attempts FROM log_forwarder_queue WHERE forwarder_id=? ORDER BY id LIMIT ?').all(id, BATCH_SIZE);
+    if (!rows.length) return;
+    lines = rows.map(row => JSON.parse(decrypt(row.payload)));
     await deliver(destination, lines);
+    if (_buffers.get(id) !== buffer) return;
+    const remove = db.prepare('DELETE FROM log_forwarder_queue WHERE id=? AND forwarder_id=?');
+    db.transaction(() => { for (const row of rows) remove.run(row.id, id); })();
     recordDelivery(destination, buffer, null, Date.now());
-    buffer.retries = 0;
   } catch (error) {
     if (_buffers.get(id) !== buffer) return;
-    const attempt = buffer.retries + 1;
-    if (lines && retryable(error) && buffer.retries < MAX_RETRIES) {
-      buffer.retries++;
-      buffer.lines.unshift(...lines);
-      if (buffer.lines.length > MAX_BUFFERED_LINES) {
-        buffer.dropped += buffer.lines.length - MAX_BUFFERED_LINES;
-        buffer.lines.length = MAX_BUFFERED_LINES;
-      }
-      retryDelay = Math.min(60000, Math.max(5000 * buffer.retries, (error.details?.retryAfterSeconds || 0) * 1000));
-    } else {
-      if (!lines) buffer.lines.splice(0, BATCH_SIZE);
-      buffer.retries = 0;
-      log.warn('Log batch could not be delivered', { forwarderId: id, lines: lines?.length, status: error.details?.httpStatus });
+    const attempt = 1 + Math.max(0, ...(rows || []).map(row => row.attempts));
+    const retry = retryable(error);
+    if (rows?.length) {
+      const db = getDb();
+      const remove = db.prepare('DELETE FROM log_forwarder_queue WHERE id=? AND forwarder_id=?');
+      const increment = db.prepare('UPDATE log_forwarder_queue SET attempts=attempts+1 WHERE id=? AND forwarder_id=?');
+      db.transaction(() => rows.forEach((row, i) => {
+        if (retry && (!error.retryItems || error.retryItems.has(i))) increment.run(row.id, id);
+        else remove.run(row.id, id);
+      }))();
     }
+    if (retry || !rows) retryDelay = Math.min(60000, Math.max(5000 * attempt, (error.details?.retryAfterSeconds || 0) * 1000));
     const now = Date.now();
-    const sources = new Map();
-    for (const line of lines || []) {
-      if (!Number.isSafeInteger(line.hostId) || line.hostId < 0 || !/^[a-f0-9]{12,64}$/i.test(line.containerId || '')) continue;
-      sources.set(`${line.hostId}:${line.containerId}`, {
-        hostId: line.hostId, containerId: line.containerId, containerName: String(line.containerName || '').slice(0, 128),
-      });
-    }
+    if (error.acceptedItems > 0) recordDelivery(destination, buffer, null, now);
     recordDelivery(destination, buffer, {
-      ...deliveryDiagnostic(error),
-      attempt,
-      batchSize: lines?.length,
-      ...(sources.size && { sources: [...sources.values()].slice(0, 8) }),
+      ...deliveryDiagnostic(error), attempt, batchSize: lines?.length,
       ...(retryDelay && { retryAt: new Date(now + retryDelay).toISOString() }),
     }, now);
+    log.warn('Log batch could not be fully delivered', { forwarderId: id, lines: lines?.length });
   } finally {
     buffer.sending = false;
-    if (_buffers.get(id) === buffer) schedule(id, buffer, retryDelay);
+    if (_buffers.get(id) === buffer && rows?.length) schedule(id, retryDelay ?? (rows.length === BATCH_SIZE ? 0 : undefined));
   }
 }
 
@@ -137,6 +151,7 @@ function discardBuffer(id) {
   const buffer = _buffers.get(id);
   if (buffer?.timer) clearTimeout(buffer.timer);
   _buffers.delete(id);
+  getDb().prepare('DELETE FROM log_forwarder_queue WHERE forwarder_id=?').run(id);
 }
 
 function collectorPath(value, suffix) {
@@ -173,7 +188,7 @@ async function _sendElasticsearch(config, lines) {
   const index = config.index || 'docker-dash-logs';
   let bulk = '';
   for (const l of lines) {
-    bulk += JSON.stringify({ index: { _index: index } }) + '\n';
+    bulk += JSON.stringify({ index: { _index: index, _id: l.eventId || randomUUID() } }) + '\n';
     bulk += JSON.stringify({
       '@timestamp': l.timestamp,
       container_name: l.containerName,
@@ -192,12 +207,16 @@ async function _sendElasticsearch(config, lines) {
   let response;
   try { response = JSON.parse(data); } catch { /* Report malformed acknowledgements below. */ }
   if (response?.errors !== false) {
-    const statuses = Array.isArray(response?.items) ? response.items.map(item => item?.index?.status)
-      .filter(status => Number.isInteger(status) && status >= 300 && status <= 599) : [];
-    const rejected = statuses.length;
-    const reason = rejected ? 'Elasticsearch rejected one or more log entries.' : 'Elasticsearch did not return a successful bulk acknowledgement.';
+    const statuses = Array.isArray(response?.items) && response.items.length === lines.length
+      ? response.items.map(item => item?.index?.status) : null;
+    const complete = statuses?.every(status => Number.isInteger(status) && status >= 200 && status <= 599);
+    const rejected = complete ? statuses.filter(status => status >= 300) : [];
+    const reason = rejected.length ? 'Elasticsearch rejected one or more log entries.' : 'Elasticsearch did not return a successful bulk acknowledgement.';
+    const retryItems = new Set(complete ? statuses.flatMap((status, i) => status === 408 || status === 429 || status >= 500 ? [i] : [])
+      : lines.map((_line, i) => i));
     throw Object.assign(new Error(reason), {
-      details: { reason, ...(rejected && { rejected, itemStatuses: [...new Set(statuses)].sort() }) },
+      retryItems, acceptedItems: complete ? statuses.filter(status => status >= 200 && status < 300).length : 0,
+      details: { reason, rejected: rejected.length, itemStatuses: [...new Set(rejected)].sort() },
     });
   }
 }
@@ -209,6 +228,7 @@ async function _sendHttp(config, lines) {
     timestamp: new Date().toISOString(),
     logs: lines.map(l => ({
       timestamp: l.timestamp,
+      eventId: l.eventId,
       container: l.containerName,
       containerId: l.containerId,
       hostId: l.hostId,
@@ -364,4 +384,4 @@ function stopAll() {
   _buffers.clear();
 }
 
-module.exports = { ingestLines, testForwarder, deliveryDiagnostic, discardBuffer, stopAll };
+module.exports = { ingestLines, resume, eventIdentity, testForwarder, deliveryDiagnostic, discardBuffer, stopAll };

@@ -383,6 +383,7 @@ const ContainersPage = {
   _updateRefOf(c) {
     return /^sha256:[a-f0-9]{64}$/.test(c.image) ? (c.labels?.['com.docker-dash.image-reference'] || c.image) : c.image;
   },
+  _imageUpdateKey(c) { return JSON.stringify([this._updateRefOf(c), c.imageIdFull]); },
   _imageUpdates: new Set(),
   _imageUpdateInfo: {},
   async _loadImageUpdates() {
@@ -398,8 +399,12 @@ const ContainersPage = {
       for (const it of (res.items || [])) {
         const rowHost = parseInt(it.host_id, 10);
         if (rowHost !== want && !(current === 0 && rowHost === 0)) continue;
-        refs.add(it.image_ref);
-        info[it.image_ref] = it;
+        for (const [imageId, state] of Object.entries(it.imageStates || {})) {
+          if (state.status !== 'update_available') continue;
+          const key = JSON.stringify([it.image_ref, imageId]);
+          refs.add(key);
+          info[key] = { ...it, local_digest: state.local_digest };
+        }
       }
     } catch { refs = new Set(); info = {}; }
     if (this._listContext !== context || this._view !== 'list') return;
@@ -669,7 +674,7 @@ const ContainersPage = {
     else if (this._stateFilter === 'stopped') containers = containers.filter(c => c.state !== 'running');
     else if (this._stateFilter === 'unhealthy') containers = containers.filter(c => (c.status || '').toLowerCase().includes('unhealthy'));
     else if (this._stateFilter === 'degraded') containers = containers.filter(c => ['restarting', 'dead'].includes(c.state) || /\(unhealthy\)/i.test(c.status || ''));
-    else if (this._stateFilter === 'updates') containers = containers.filter(c => this._imageUpdates?.has(this._updateRefOf(c)));
+    else if (this._stateFilter === 'updates') containers = containers.filter(c => this._imageUpdates?.has(this._imageUpdateKey(c)));
     else if (this._stateFilter === 'sandbox') containers = containers.filter(c => c.labels?.['docker-dash.sandbox'] === 'true');
     else if (this._stateFilter === 'other') containers = containers.filter(c => c.state !== 'running' && c.state !== 'exited');
     else if (this._stateFilter === 'attention') containers = containers.filter(c => _getScore(c) < 80);
@@ -1577,10 +1582,11 @@ const ContainersPage = {
     const isSelf = c.isSelf || false;
 
     const updateRef = this._updateRefOf(c);
-    const hasUpdate = !!this._imageUpdates?.has(updateRef);
+    const updateKey = this._imageUpdateKey(c);
+    const hasUpdate = !!this._imageUpdates?.has(updateKey);
     let updateBadge = '';
     if (hasUpdate) {
-      const u = this._imageUpdateInfo?.[updateRef] || {};
+      const u = this._imageUpdateInfo?.[updateKey] || {};
       const short = d => String(d || '').replace(/^sha256:/, '').slice(0, 12);
       const tip = `${updateRef} — ${short(u.local_digest)} → ${short(u.remote_digest)}`;
       updateBadge = `<span class="badge badge-warning" style="margin-left:4px" title="${Utils.escapeHtml(tip)}"><i class="fas fa-arrow-circle-up" style="margin-right:3px"></i>${Utils.escapeHtml(i18n.t('imageUpdates.badge'))}</span>`;

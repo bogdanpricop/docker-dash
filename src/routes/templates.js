@@ -964,6 +964,8 @@ function _isEnvOnlyComposeChange(baseText, customText) {
   }
 }
 
+const activeTemplateDeployments = new Set();
+
 // Deploy a template via Docker API (dockerode — works on any host)
 router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writeable, requireFeature('create'), asyncHandler(async (req, res) => {
   const t = findTemplate(req.params.id);
@@ -1003,6 +1005,11 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
     const dockerService = require('../services/docker');
     const docker = dockerService.getDocker(req.hostId);
     const results = [];
+    const changes = [];
+    const deploymentKey = String(req.hostId) + ':' + stackName;
+    if (activeTemplateDeployments.has(deploymentKey)) return res.status(409).json({ error: 'A deployment is already running for this stack' });
+    activeTemplateDeployments.add(deploymentKey);
+    try {
 
     // Security (2026-12 review finding #4): validate EVERYTHING before any
     // side effect. The old flow removed/pulled per service as it went, so a
@@ -1043,6 +1050,18 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
       }
     }
 
+    const images = new Map();
+    for (const service of services) {
+      if (!service.image) return res.status(400).json({ error: 'Every service must declare an image', service: service.name });
+      if (images.has(service.image)) continue;
+      try {
+        await require('../utils/docker-pull').pullImage(docker, service.image);
+        images.set(service.image, (await docker.getImage(service.image).inspect()).Id);
+      } catch (error) {
+        return res.status(502).json({ error: 'Could not verify the image before deployment: ' + error.message, service: service.name });
+      }
+    }
+
     // v8.7.3: create a per-stack user-defined bridge network and attach every
     // service to it with its service-name as an alias — exactly what
     // `docker compose up` does as `<project>_default`. Required for
@@ -1074,59 +1093,37 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
     }
 
     const deployed = new Map();
+    try {
     for (const svc of services) {
-      try {
-        for (const [dependency, condition] of Object.entries(svc.dependsOn)) {
-          if (condition === 'service_healthy') await waitForHealthy(deployed.get(dependency), dependency);
+      for (const [dependency, condition] of Object.entries(svc.dependsOn)) {
+        if (condition === 'service_healthy') await waitForHealthy(deployed.get(dependency), dependency);
+      }
+      const containerName = svc.containerName || (services.length === 1 ? stackName : `${stackName}-${svc.name}`);
+      const change = { name: containerName, stopped: false, renamed: false };
+      changes.push(change);
+      const old = docker.getContainer(containerName);
+      let info;
+      try { info = await old.inspect(); }
+      catch (error) { if (error.statusCode !== 404) throw error; }
+      if (info) {
+        if (info.Config?.Labels?.['com.docker.compose.project'] !== stackName) {
+          throw Object.assign(new Error('Container name is no longer owned by this stack: ' + containerName), { status: 409 });
         }
-      } catch (error) {
-        return res.status(503).json({ error: error.message, service: svc.name, partial: results });
-      }
-      if (!svc.image) {
-        return res.status(400).json({
-          error: `Service "${svc.name}" has no image. Every service in the compose YAML must declare an image:.`,
-          service: svc.name,
-        });
-      }
-
-      const containerName = svc.containerName
-        || (services.length === 1 ? stackName : `${stackName}-${svc.name}`);
-
-      // Remove existing container with same name (if any).
-      // Security (2026-12 audit C3): only replace a container that already
-      // belongs to THIS stack. Without the label check, any user able to
-      // deploy a template could force-remove an arbitrary container just by
-      // naming it in container_name.
-      try {
-        const existing = docker.getContainer(containerName);
-        const info = await existing.inspect();
-        if (info) {
-          const owner = info.Config?.Labels?.['com.docker.compose.project'] || null;
-          if (owner !== stackName) {
-            return res.status(409).json({
-              error: `Container name "${containerName}" is already used by ${owner ? `stack "${owner}"` : 'an unmanaged container'}. Choose another name.`,
-              service: svc.name, containerName,
-            });
-          }
-          try { await existing.stop(); } catch { /* may already be stopped */ }
-          await existing.remove({ force: true });
+        change.previous = docker.getContainer(info.Id);
+        const backupName = 'dd-recovery-template-' + require('node:crypto').randomUUID();
+        await change.previous.rename({ name: backupName });
+        change.renamed = true;
+        await require('../services/docker-prune-guard').assertNoPrune(docker);
+        if (info.State?.Running) {
+          await change.previous.stop();
+          change.stopped = true;
         }
-      } catch (e) {
-        if (e.statusCode && e.statusCode !== 404) throw e;
-        /* container doesn't exist — good */
-      }
-
-      // Pull image — v8.7.28 shared 10-min timeout via utils/docker-pull
-      try {
-        await require('../utils/docker-pull').pullImage(docker, svc.image);
-      } catch (pullErr) {
-        // Image might already exist locally
       }
 
       // Build container config
       const createOpts = {
         name: containerName,
-        Image: svc.image,
+        Image: images.get(svc.image),
         Labels: { 'com.docker.compose.project': stackName, 'com.docker.compose.service': svc.name, 'docker-dash.template': t.id },
         HostConfig: {
           RestartPolicy: { Name: svc.restart || 'unless-stopped' },
@@ -1172,28 +1169,42 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
         }
       }
 
-      // Create and start — surface Docker's real error message intact
-      let container;
-      try {
-        container = await docker.createContainer(createOpts);
-      } catch (err) {
-        return res.status(500).json({
-          error: `Failed to create container "${containerName}": ${err.message || err}`,
-          service: svc.name, containerName,
-          partial: results,
-        });
-      }
-      try {
-        await container.start();
-      } catch (err) {
-        return res.status(500).json({
-          error: `Container "${containerName}" was created but failed to start: ${err.message || err}`,
-          service: svc.name, containerName,
-          partial: [...results, { name: containerName, id: container.id, started: false }],
-        });
+      const container = await docker.createContainer(createOpts);
+      change.created = container;
+      await container.start();
+      const inspection = await container.inspect();
+      if (inspection.State?.Health && inspection.State.Health.Status !== 'none') {
+        try { await waitForHealthy(container, containerName); }
+        catch (error) { throw Object.assign(error, { status: 503 }); }
+      } else {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        const latest = await container.inspect();
+        if (!latest.State?.Running || latest.State.Restarting || latest.RestartCount > inspection.RestartCount) {
+          throw new Error('Container did not stay running: ' + containerName);
+        }
       }
       deployed.set(svc.name, container);
       results.push({ name: containerName, id: container.id });
+    }
+    } catch (error) {
+      const rollbackErrors = [];
+      for (const change of changes.reverse()) {
+        try {
+          if (change.created) await change.created.remove({ force: true, v: false });
+          if (change.renamed) await change.previous.rename({ name: change.name });
+          if (change.stopped) await change.previous.start();
+        } catch (cause) {
+          rollbackErrors.push({ name: change.name, error: cause.message });
+        }
+      }
+      return res.status(error.status || 502).json({ error: error.message, rollback: rollbackErrors.length ? 'needs_review' : 'completed', rollbackErrors, partial: results });
+    }
+
+    const cleanupWarnings = [];
+    for (const change of changes) {
+      if (!change.renamed) continue;
+      try { await change.previous.remove({ v: false }); }
+      catch (error) { cleanupWarnings.push({ name: change.name, error: error.message }); }
     }
 
     auditService.log({
@@ -1202,7 +1213,8 @@ router.post('/:id/deploy', requireAuth, requireRole('admin', 'operator'), writea
       details: { template: t.name, stackName, containers: results.map(r => r.name) }, ip: getClientIp(req),
     });
 
-  res.json({ ok: true, stackName, containers: results });
+    res.json({ ok: true, stackName, containers: results, cleanupWarnings });
+    } finally { activeTemplateDeployments.delete(deploymentKey); }
 }));
 
 // ─── Portainer Template Import ─────────────────────────────

@@ -6,6 +6,7 @@ const forwarder = require('./log-forwarder');
 const { getDb } = require('../db');
 const { logReader } = require('../utils/docker-log-reader');
 const log = require('../utils/logger')('log-forwarder-source');
+const cluster = require('./cluster');
 const { isSeededHost } = require('./provisioning/seed/mock-docker');
 
 const POLL_INTERVAL = 5000;
@@ -27,7 +28,7 @@ function clearSession() {
 
 function flushRecords(current, entry, records) {
   if (!records.length || session !== current || current.entries.get(entry.key) !== entry) return;
-  forwarder.ingestLines(records);
+  forwarder.ingestLines(records, entry);
 }
 
 async function open(current, entry) {
@@ -54,8 +55,13 @@ async function open(current, entry) {
       return;
     }
     entry.name = info.Name?.replace(/^\//, '') || entry.name;
+    const saved = getDb().prepare('SELECT state FROM log_forwarder_cursors WHERE host_id=? AND container_id=?').get(entry.hostId, entry.id);
+    entry.cursors = saved ? JSON.parse(saved.state) : {};
+    const times = Object.values(entry.cursors).map(cursor => Date.parse(cursor.timestamp)).filter(Number.isFinite);
+    entry.latest = times.length ? Math.max(...times) : undefined;
     const checkpoints = { ...entry.cursors };
     const replayed = { stdout: 0, stderr: 0 };
+    const floor = Math.min(current.since, entry.latest ?? current.since);
     stream = await dockerService.getContainerLogStream(entry.hostId, entry.id, {
       since: Math.max(0, Math.floor((entry.latest ?? current.since) / 1000) - 1),
       abortSignal: controller.signal,
@@ -63,19 +69,20 @@ async function open(current, entry) {
     if (!valid()) { stream.destroy(); return; }
     clearTimeout(deadline);
     entry.stream = stream;
+    entry.openedAt = Date.now();
     entry.failed = false;
     opened();
     let records = [];
     const reader = logReader(Boolean(info.Config?.Tty), record => {
       const cursor = entry.cursors[record.stream];
       const checkpoint = checkpoints[record.stream];
-      if (record.milliseconds < current.since || record.timestamp < (cursor?.timestamp || '')) return;
+      if (record.milliseconds < floor || record.timestamp < (cursor?.timestamp || '')) return;
       if (checkpoint && record.timestamp === checkpoint.timestamp && ++replayed[record.stream] <= checkpoint.count) return;
       const count = record.timestamp === cursor?.timestamp ? cursor.count + 1 : 1;
       entry.cursors[record.stream] = { timestamp: record.timestamp, count };
       entry.latest = Math.max(entry.latest ?? current.since, record.milliseconds);
       records.push({ containerId: entry.id, containerName: entry.name, hostId: entry.hostId, hostName: entry.hostName,
-        timestamp: record.timestamp, stream: record.stream, line: record.line });
+        timestamp: record.timestamp, stream: record.stream, line: record.line, eventId: forwarder.eventIdentity(entry, record, count) });
       if (records.length === 100) {
         flushRecords(current, entry, records);
         records = [];
@@ -159,12 +166,13 @@ async function scanHost(current, host) {
     const containers = await docker.listContainers({ all: true });
     if (session !== current || !current.hosts.has(host.id)) return;
     const seen = new Set();
+    const known = new Set(getDb().prepare('SELECT container_id FROM log_forwarder_cursors WHERE host_id=?').all(host.id).map(row => row.container_id));
     for (const item of containers) {
       seen.add(item.Id);
       const key = host.id + ':' + item.Id;
       const running = item.State === 'running' || item.State === 'paused';
       if (item.Labels?.[EXCLUDE] === 'disabled') continue;
-      if (running || current.entries.has(key) || item.Created >= Math.floor(current.since / 1000)) {
+      if (running || known.has(item.Id) || current.entries.has(key) || item.Created >= Math.floor(current.since / 1000)) {
         observe(current, host, item.Id, item.Names?.[0]?.replace(/^\//, ''), running);
       }
     }
@@ -181,12 +189,27 @@ async function scanHost(current, host) {
 function refresh() {
   if (!timer) return;
   try {
-    if (config.features.readOnly || !getDb().prepare('SELECT 1 FROM log_forwarders WHERE enabled = 1 LIMIT 1').get()) {
+    if (config.features.readOnly || (cluster.isHa() && cluster.getStatus().role !== 'leader')) {
       clearSession();
       forwarder.stopAll();
       return;
     }
-    session ||= { since: Date.now(), hosts: new Map(), entries: new Map(), scanning: new Set(),
+    const db = getDb();
+    if (!db.prepare('SELECT 1 FROM log_forwarders WHERE enabled = 1 LIMIT 1').get()) {
+      clearSession();
+      forwarder.stopAll();
+      db.prepare('DELETE FROM log_forwarder_clock WHERE id=1').run();
+      return;
+    }
+    const now = Date.now();
+    const first = !session;
+    const previous = first ? db.prepare('SELECT last_poll FROM log_forwarder_clock WHERE id=1').get() : null;
+    const since = previous?.last_poll ?? now;
+    if (first && !previous) db.prepare('DELETE FROM log_forwarder_cursors').run();
+    if (first) db.prepare('DELETE FROM log_forwarder_cursors WHERE updated_at < ?').run(now - 7 * 86400000);
+    db.prepare('INSERT INTO log_forwarder_clock(id,last_poll) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET last_poll=excluded.last_poll').run(now);
+    forwarder.resume();
+    session ||= { since, hosts: new Map(), entries: new Map(), scanning: new Set(),
       queue: new Set(), streamCount: 0, opening: 0 };
     const current = session;
     current.hosts = new Map(dockerService.getActiveHosts()
@@ -196,6 +219,11 @@ function refresh() {
       if (current.hosts.has(entry.hostId)) continue;
       current.entries.delete(key);
       closeEntry(entry);
+    }
+    if (current.queue.size && current.streamCount >= MAX_STREAMS) {
+      const oldest = [...current.entries.values()].filter(entry => entry.stream && now - entry.openedAt >= 60000)
+        .sort((a, b) => a.openedAt - b.openedAt).slice(0, Math.min(MAX_OPENING, current.queue.size));
+      for (const entry of oldest) closeEntry(entry);
     }
     for (const host of current.hosts.values()) void scanHost(current, host);
   } catch { /* retry at the next poll */ }

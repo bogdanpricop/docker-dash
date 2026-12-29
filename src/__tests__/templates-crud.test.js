@@ -284,10 +284,11 @@ describe('SiteWatcher deployment through the templates API', () => {
     unhealthy = false;
     docker = {
       createNetwork: jest.fn().mockResolvedValue({}),
-      getContainer: jest.fn(() => ({ inspect: jest.fn().mockRejectedValue(new Error('not found')) })),
+      getContainer: jest.fn(() => ({ inspect: jest.fn().mockRejectedValue(Object.assign(new Error('not found'), { statusCode: 404 })) })),
+      getImage: jest.fn(() => ({ inspect: async () => ({ Id: 'sha256:' + 'e'.repeat(64) }) })),
       createContainer: jest.fn(async config => {
         options.push(config);
-        return { id: `test-${options.length}`, start: jest.fn().mockResolvedValue(), inspect: jest.fn().mockResolvedValue({ State: { Running: true, Health: { Status: unhealthy ? 'unhealthy' : 'healthy' } } }) };
+        return { id: `test-${options.length}`, start: jest.fn().mockResolvedValue(), remove: jest.fn().mockResolvedValue(), inspect: jest.fn().mockResolvedValue({ State: { Running: true, Health: { Status: unhealthy ? 'unhealthy' : 'healthy' } } }) };
       }),
     };
     jest.spyOn(require('../services/docker'), 'getDocker').mockReturnValue(docker);
@@ -301,7 +302,7 @@ describe('SiteWatcher deployment through the templates API', () => {
     expect(options[0].Healthcheck.Interval).toBe(15e9);
     expect(options[0].HostConfig.PortBindings['8080/tcp']).toEqual([{ HostIp: '127.0.0.1', HostPort: '18080' }]);
     for (const config of options) {
-      expect(config.Image).toMatch(/^ghcr.io\/nikkurkov\/sitewatcher@sha256:[a-f0-9]{64}$/);
+      expect(config.Image).toBe('sha256:' + 'e'.repeat(64));
       expect(config.Env).toContain('DATABASE_PATH=/data/sitewatcher.db');
       expect(config.HostConfig.Binds).toEqual(['test-monitor_sitewatcher-data:/data']);
     }
@@ -318,8 +319,28 @@ describe('SiteWatcher deployment through the templates API', () => {
     unhealthy = true;
     const res = await request(app).post('/api/templates/sitewatcher/deploy').set('Authorization', `Bearer ${adminToken}`).send({ name: 'failed-monitor', acknowledgeSecurityNotice: true }).expect(503);
     expect(res.body.error).toContain('failed its healthcheck');
-    expect(res.body.partial).toHaveLength(1);
+    expect(res.body.rollback).toBe('completed');
+    expect(res.body.partial).toHaveLength(0);
     expect(options).toHaveLength(1);
+  });
+
+  it('brings the previous container back when its replacement fails readiness', async () => {
+    const stack = 'rollback-monitor';
+    const old = {
+      inspect: jest.fn().mockResolvedValue({ Id: 'prior-id', Config: { Labels: { 'com.docker.compose.project': stack } }, State: { Running: true } }),
+      rename: jest.fn().mockResolvedValue(), stop: jest.fn().mockResolvedValue(), start: jest.fn().mockResolvedValue(),
+      remove: jest.fn(),
+    };
+    const lookup = docker.getContainer.getMockImplementation();
+    docker.getContainer.mockImplementation(name => name === stack + '-web' || name === 'prior-id' ? old : lookup());
+    unhealthy = true;
+    const result = await request(app).post('/api/templates/sitewatcher/deploy').set('Authorization', 'Bearer ' + adminToken)
+      .send({ name: stack, acknowledgeSecurityNotice: true }).expect(503);
+    expect(result.body.rollback).toBe('completed');
+    expect(old.rename).toHaveBeenNthCalledWith(1, { name: expect.stringMatching(/^dd-recovery-template-/) });
+    expect(old.rename).toHaveBeenNthCalledWith(2, { name: stack + '-web' });
+    expect(old.start).toHaveBeenCalledTimes(1);
+    expect(old.remove).not.toHaveBeenCalled();
   });
 
   it('rejects dependency errors before creating resources', async () => {

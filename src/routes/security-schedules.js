@@ -54,6 +54,12 @@ router.delete('/:id', writeable, (req, res) => {
   res.json({ ok: true });
 });
 
+router.post('/runs/:id/resend', writeable, (req, res) => {
+  const run = scans.queueReportResend(numericId(req.params.id), req.body?.allowUncertain === true);
+  log(req, 'security_scan_report_retry', run.scheduleId, { runId: run.id });
+  res.status(202).json(run);
+});
+
 router.post('/:id/run-now', writeable, (req, res) => {
   const id = numericId(req.params.id);
   const run = scans.enqueueManual(id);

@@ -259,7 +259,7 @@ router.post('/s3', requireAuth, requireRole('admin'), writeable, async (req, res
   }
 });
 
-const localBackupName = /^backup-[^/\\:\x00-\x1f]*\.db(?:\.enc)?$/;
+const localBackupName = /^(?:backup|pre-restore)-[^/\\:\x00-\x1f]*\.db(?:\.enc)?$/;
 const localBackupLimit = 250;
 
 function backupRevision(stat) {
@@ -269,7 +269,12 @@ function backupRevision(stat) {
 
 function backupDirectories() {
   const local = process.env.DATA_DIR || '/data';
-  return { local, scheduled: path.join(local, 'backups') };
+  const directories = { local, scheduled: path.join(local, 'backups') };
+  const dbDirectory = path.dirname(config.db.path);
+  if (config.db.path !== ':memory:' && path.resolve(dbDirectory) !== path.resolve(local)) {
+    directories.recovery = dbDirectory;
+  }
+  return directories;
 }
 
 function isBackupCopy(stat, database) {
@@ -282,12 +287,14 @@ function activeDatabaseFile() {
 
 function validLocalCopy(selection) {
   const { location, name, revision } = selection || {};
-  return ['local', 'scheduled'].includes(location) && typeof name === 'string' && localBackupName.test(name)
+  return ['local', 'scheduled', 'recovery'].includes(location) && typeof name === 'string' && localBackupName.test(name)
+    && (location !== 'recovery' || name.startsWith('pre-restore-'))
     && typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision);
 }
 
 function reviewLocalCopy({ location, name, revision }, database) {
   const directory = backupDirectories()[location];
+  if (!directory) throw Object.assign(new Error('Local database backup not found'), { code: 'ENOENT' });
   const inspect = location === 'scheduled' ? fs.lstatSync : fs.statSync;
   const file = path.join(directory, name);
   const stat = inspect(directory, { throwIfNoEntry: false })?.isDirectory()
@@ -331,11 +338,12 @@ router.get('/list', requireAuth, requireRole('admin'), (req, res) => {
     for (const [location, directory] of Object.entries(directories)) {
       const inspect = location === 'scheduled' ? fs.lstatSync : fs.statSync;
       if (!inspect(directory, { throwIfNoEntry: false })?.isDirectory()) continue;
-      for (const name of fs.readdirSync(directory).filter(name => localBackupName.test(name))) {
+      for (const name of fs.readdirSync(directory).filter(name => localBackupName.test(name) && (location !== 'recovery' || name.startsWith('pre-restore-')))) {
         try {
           const stat = fs.lstatSync(path.join(directory, name));
           if (isBackupCopy(stat, database)) files.push({ name, size: stat.size, created: stat.mtime.toISOString(),
-            location, encrypted: name.endsWith('.enc'), revision: backupRevision(stat) });
+            location, purpose: name.startsWith('pre-restore-') ? 'recovery' : undefined,
+            encrypted: name.endsWith('.enc'), revision: backupRevision(stat) });
         } catch { /* skip unreadable */ }
       }
     }

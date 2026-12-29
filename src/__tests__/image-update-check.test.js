@@ -14,8 +14,9 @@ const D3 = 'sha256:' + '3'.repeat(64);
 
 const mockDockerService = { getActiveHosts: jest.fn(), getDocker: jest.fn() };
 const mockSendToAll = jest.fn().mockResolvedValue(undefined);
+const mockRecipients = jest.fn(() => [801]);
 jest.mock('../services/docker', () => mockDockerService);
-jest.mock('../services/notificationChannels', () => ({ sendToAll: (...a) => mockSendToAll(...a) }));
+jest.mock('../services/notificationChannels', () => ({ generalRecipientIds: () => mockRecipients(), send: (...a) => mockSendToAll(...a) }));
 jest.mock('../services/registry', () => ({ getAuthForImage: jest.fn(() => null) }));
 
 const { getDb } = require('../db');
@@ -52,8 +53,13 @@ const row = ref => getDb().prepare('SELECT * FROM image_update_status WHERE imag
 
 beforeEach(() => {
   getDb().prepare('DELETE FROM image_update_status').run();
+  getDb().prepare('DELETE FROM image_update_host_status').run();
+  getDb().prepare('DELETE FROM image_update_delivery').run();
+  getDb().prepare("INSERT OR IGNORE INTO users (id,username,password_hash) VALUES (812,'notification-test','placeholder')").run();
+  getDb().prepare("INSERT OR IGNORE INTO notification_channels (id,name,provider,config_encrypted,created_by) VALUES (801,'fixture','webhook','{}',812)").run();
   getDb().prepare("DELETE FROM settings WHERE key = 'image_update_ignore_list'").run();
-  mockSendToAll.mockClear();
+  mockSendToAll.mockReset().mockResolvedValue(undefined);
+  mockRecipients.mockReturnValue([801]);
   mockDockerService.getActiveHosts.mockReset();
   mockDockerService.getDocker.mockReset();
 });
@@ -104,6 +110,7 @@ describe('running image vs tag', () => {
     await svc.checkAll();
     const r = row('app:1');
     expect(r.status).toBe('update_available');
+    expect(JSON.parse(r.image_states_json)).toMatchObject({ old: { status: 'update_available' }, new: { status: 'up_to_date' } });
     expect(r.local_digest).toBe(D1);
     expect(d.distribution).toHaveBeenCalledTimes(1);
   });
@@ -259,11 +266,24 @@ describe('notification dedup', () => {
 
     await run(D3);
     expect(mockSendToAll).toHaveBeenCalledTimes(1);
-    expect(mockSendToAll.mock.calls[0][0]).toMatchObject({ event: 'image_update_available', severity: 'info' });
+    expect(mockSendToAll.mock.calls[0][1]).toMatchObject({ event: 'image_update_available', severity: 'info' });
     expect(row('app:1').notified_digest).toBe(D3);
 
     await run(D3);
     expect(mockSendToAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not acknowledge a failed destination and retries only that channel', async () => {
+    getDb().prepare("INSERT OR IGNORE INTO notification_channels (id,name,provider,config_encrypted,created_by) VALUES (802,'second','webhook','{}',812)").run();
+    mockRecipients.mockReturnValue([801, 802]);
+    await run(D2);
+    mockSendToAll.mockImplementation(async id => { if (id === 802) throw new Error('temporary offline'); });
+    await run(D3);
+    expect(row('app:1').notified_digest).toBe(D2);
+    mockSendToAll.mockReset().mockResolvedValue(undefined);
+    await run(D3);
+    expect(mockSendToAll.mock.calls.map(args => args[0])).toEqual([802]);
+    expect(row('app:1').notified_digest).toBe(D3);
   });
 
   it('notify:false never sends', async () => {
