@@ -30,8 +30,25 @@ RUN apk update && apk upgrade --no-cache
 # System tools + Docker CLI/Compose plugin
 # Compose is executed from inside Docker Dash for stack plans, Git deploys,
 # pull-request previews, and OCI Compose artifacts.
-# Require patched libexpat and zlib even when the Alpine upgrade layer is cached.
-RUN apk add --no-cache tini curl 'git>=2.54.1-r0' 'openssh-client-default>=10.3_p1-r2' 'openssl>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' 'libexpat>=2.10.0-r0' 'zlib>=1.4-r0'
+# Prefer the stable curl update. Until it ships there, fetch only the two
+# signed curl 8.24.0-r0 APKs from Alpine edge. Resolve all other packages
+# against the base image repositories, including curl library dependencies.
+RUN set -eu; \
+    set -- 'curl>=8.24.0-r0' 'libcurl>=8.24.0-r0'; \
+    curl_apks=; \
+    if ! apk add --no-cache --simulate "$@" >/dev/null 2>&1; then \
+      curl_apks="$(mktemp -d)"; \
+      apk fetch --no-cache --repositories-file /dev/null \
+        --repository https://dl-cdn.alpinelinux.org/alpine/edge/main \
+        --output "$curl_apks" curl=8.24.0-r0 libcurl=8.24.0-r0; \
+      set -- "$curl_apks/curl-8.24.0-r0.apk" "$curl_apks/libcurl-8.24.0-r0.apk"; \
+      apk verify "$@"; \
+    fi; \
+    apk add --no-cache tini 'git>=2.54.1-r0' 'openssh-client-default>=10.3_p1-r2' \
+      'openssl>=3.5.10-r0' 'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' \
+      'libexpat>=2.10.0-r0' 'zlib>=1.4-r0' \
+      'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' "$@"; \
+    if [ -n "$curl_apks" ]; then rm -- "$@" && rmdir "$curl_apks"; fi
 
 # Use the verified source build instead of Alpine's independently packaged CLI.
 COPY --from=scanner-build /out/docker-cli /usr/local/bin/docker

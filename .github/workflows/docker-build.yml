@@ -71,6 +71,8 @@ jobs:
           push: false
           tags: docker-dash:ci-${{ github.sha }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Refresh the Alpine package layers while reusing verified scanner builds.
+          no-cache-filters: base
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

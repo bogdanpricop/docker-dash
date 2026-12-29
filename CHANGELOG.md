@@ -5,6 +5,7 @@ All notable changes to Docker Dash are documented here.
 ## [8.98.2] - 2026-12-29 — Dependency maintenance
 
 - Update the locked node-semver 6.x and 7.x development dependencies to their patched releases.
+- Refresh the runtime BusyBox packages and curl/libcurl. The image build refreshes Alpine packages before both release scans.
 
 ## [8.98.1] - 2026-12-29 — Recovery and operational reliability
 
